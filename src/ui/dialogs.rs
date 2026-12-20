@@ -317,7 +317,7 @@ impl VoiceCountDialog {
         let mut result = None;
         let mut close = false;
 
-        Window::new("Rebuild Voice Groups")
+        Window::new("Change Speaker Count")
             .collapsible(false)
             .resizable(false)
             .fixed_size(Vec2::new(430.0, 0.0))
@@ -343,7 +343,7 @@ impl VoiceCountDialog {
                 ui.add_space(18.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(primary_button("Rebuild Voices").min_size(Vec2::new(130.0, 36.0)))
+                        .add(primary_button("Regenerate").min_size(Vec2::new(130.0, 36.0)))
                         .clicked()
                     {
                         result = Some(self.count);

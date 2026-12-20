@@ -675,7 +675,7 @@ impl WorkbenchState {
             (p.named_speaker_count(), p.names.len())
         };
 
-        // Header (Re-Detect Voices + Add Voice placed right beside what they change)
+        // Header (Change Count + Add Voice placed right beside what they change)
         ui.horizontal(|ui| {
             ui.label(section_title("Speakers"));
             ui.add_space(6.0);
@@ -698,8 +698,8 @@ impl WorkbenchState {
                     self.save_project();
                 }
                 if ui
-                    .add(secondary_button("Re-Detect").min_size(Vec2::new(0.0, 28.0)))
-                    .on_hover_text("Change expected speaker count and rebuild voice clusters")
+                    .add(secondary_button("Change Count").min_size(Vec2::new(0.0, 28.0)))
+                    .on_hover_text("Separate speakers again with a different number of voices. Text and names are kept.")
                     .clicked()
                 {
                     out_action = Some(WorkbenchAction::OpenVoiceCount);

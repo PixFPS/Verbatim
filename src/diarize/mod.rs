@@ -643,6 +643,9 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
+/// Embeddings a cluster needs before it counts as a voice (pyannote uses 12).
+const MIN_VOICE_EMBEDDINGS: usize = 12;
+
 /// Fast Average-Linkage Agglomerative Hierarchical Cosine Clustering.
 /// Works cleanly for both fixed `num_clusters > 0` and auto-detect (`num_clusters == 0` using `threshold`).
 fn agglomerative_cosine_clustering(
@@ -706,37 +709,82 @@ fn agglomerative_cosine_clustering(
         clusters = leaders;
     }
 
-    while clusters.len() > target_k {
-        let mut best_pair = (0usize, 1usize);
-        let mut best_sim = f32::NEG_INFINITY;
+    // Stray snippets (laughs, noise, crosstalk) sit far from every voice, so a plain
+    // merge keeps them apart to the end and folds real voices together instead.
+    // Clusters smaller than this are not voices yet: once there are no more real
+    // voices than requested, never merge two of them; absorb the small ones instead.
+    let min_size = ((n as f32 * 0.1).round() as usize).clamp(1, MIN_VOICE_EMBEDDINGS);
 
-        for i in 0..clusters.len() {
-            for j in (i + 1)..clusters.len() {
-                let sim = dot(&clusters[i].centroid, &clusters[j].centroid);
-                if sim > best_sim {
-                    best_sim = sim;
-                    best_pair = (i, j);
+    // Pairwise centroid similarities, computed once and updated only for the merged
+    // cluster. Recomputing every pair on every merge took minutes on long calls.
+    let c = clusters.len();
+    let mut sim = vec![0f32; c * c];
+    for i in 0..c {
+        for j in (i + 1)..c {
+            let s = dot(&clusters[i].centroid, &clusters[j].centroid);
+            sim[i * c + j] = s;
+            sim[j * c + i] = s;
+        }
+    }
+    let mut alive = vec![true; c];
+    let mut is_large: Vec<bool> = clusters.iter().map(|x| x.members.len() >= min_size).collect();
+    let mut large = is_large.iter().filter(|&&l| l).count();
+    let mut remaining = c;
+
+    while remaining > target_k {
+        let keep_voices = num_clusters > 0 && large <= target_k;
+        let mut best_pair = None;
+        let mut best_sim = f32::NEG_INFINITY;
+        for i in 0..c {
+            if !alive[i] {
+                continue;
+            }
+            let skip_large = keep_voices && is_large[i];
+            let row = &sim[i * c..(i + 1) * c];
+            for j in (i + 1)..c {
+                if alive[j] && !(skip_large && is_large[j]) && row[j] > best_sim {
+                    best_sim = row[j];
+                    best_pair = Some((i, j));
                 }
             }
         }
+        let Some((i, j)) = best_pair else { break };
 
         // In auto mode (`num_clusters == 0`), stop merging when cosine distance exceeds `threshold`
-        let cosine_dist = 1.0 - best_sim;
-        if num_clusters == 0 && cosine_dist > threshold {
+        if num_clusters == 0 && 1.0 - best_sim > threshold {
             break;
         }
 
-        let (i, j) = best_pair;
-        let cj = clusters.swap_remove(j);
+        let members_j = std::mem::take(&mut clusters[j].members);
+        let centroid_j = std::mem::take(&mut clusters[j].centroid);
         let ci = &mut clusters[i];
         let wi = ci.members.len() as f32;
-        let wj = cj.members.len() as f32;
-        for (x, y) in ci.centroid.iter_mut().zip(cj.centroid.iter()) {
+        let wj = members_j.len() as f32;
+        for (x, y) in ci.centroid.iter_mut().zip(centroid_j.iter()) {
             *x = *x * wi + *y * wj;
         }
         l2_normalize(&mut ci.centroid);
-        ci.members.extend_from_slice(&cj.members);
+        ci.members.extend_from_slice(&members_j);
+
+        large -= is_large[i] as usize + is_large[j] as usize;
+        is_large[i] = clusters[i].members.len() >= min_size;
+        large += is_large[i] as usize;
+        is_large[j] = false;
+        alive[j] = false;
+        remaining -= 1;
+        for k in 0..c {
+            if alive[k] && k != i {
+                let s = dot(&clusters[i].centroid, &clusters[k].centroid);
+                sim[i * c + k] = s;
+                sim[k * c + i] = s;
+            }
+        }
     }
+    let mut clusters: Vec<Cluster> = clusters
+        .into_iter()
+        .zip(alive)
+        .filter_map(|(cluster, alive)| alive.then_some(cluster))
+        .collect();
 
     // Sort clusters by size descending so Speaker 01 is the most frequent voice
     clusters.sort_by(|a, b| b.members.len().cmp(&a.members.len()));
@@ -748,4 +796,33 @@ fn agglomerative_cosine_clustering(
         }
     }
     labels
+}
+
+#[test]
+fn stray_snippets_do_not_take_the_place_of_real_voices() {
+    // Three voices that sound somewhat alike, plus two stray snippets unlike anything.
+    let mut embeddings = Vec::new();
+    for voice in 0..3 {
+        for i in 0..30 {
+            let mut e = vec![0f32; 8];
+            e[voice] = 1.0;
+            e[3] = 0.8;
+            e[4] = 0.01 * (i % 7) as f32;
+            l2_normalize(&mut e);
+            embeddings.push(e);
+        }
+    }
+    for dim in [5, 6] {
+        let mut e = vec![0f32; 8];
+        e[dim] = 1.0;
+        embeddings.push(e);
+    }
+    let labels = agglomerative_cosine_clustering(&embeddings, 3, 0.55);
+    let voice_labels: Vec<usize> = (0..3).map(|v| labels[v * 30]).collect();
+    for v in 0..3 {
+        assert!(labels[v * 30..(v + 1) * 30].iter().all(|&l| l == voice_labels[v]), "{labels:?}");
+    }
+    assert_ne!(voice_labels[0], voice_labels[1], "{labels:?}");
+    assert_ne!(voice_labels[1], voice_labels[2], "{labels:?}");
+    assert_ne!(voice_labels[0], voice_labels[2], "{labels:?}");
 }

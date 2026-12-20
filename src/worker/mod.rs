@@ -534,7 +534,12 @@ fn execute_transcription_job(
         append_track(&mut project, source, &job.mic_label, rows);
     }
     project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
-    project.expected_speakers = project.names.len().max(1);
+    // Keep the count the user asked for, so Change Count starts from it.
+    project.expected_speakers = if job.diarize && job.speaker_count > 0 && job.audio_tracks.len() <= 1 {
+        job.speaker_count
+    } else {
+        project.names.len().max(1)
+    };
     project.duration_secs = Some(duration_secs);
     job.duration_secs = Some(duration_secs);
     let project_path = project_folder.join(format!("{safe_stem}.verbatim.json"));
@@ -776,10 +781,17 @@ fn execute_recluster(
     project.rows = rows;
     project.save()?;
 
-    let msg = format!(
-        "Rebuilt voice groups: {} speakers across {} lines.",
-        project.names.len(),
-        project.rows.len()
-    );
+    let msg = if new_speaker_count > project.names.len() {
+        format!(
+            "Found {} distinct voices, not {new_speaker_count}. The others spoke too little to tell apart.",
+            project.names.len()
+        )
+    } else {
+        format!(
+            "Rebuilt voice groups: {} speakers across {} lines.",
+            project.names.len(),
+            project.rows.len()
+        )
+    };
     Ok((project, msg))
 }
