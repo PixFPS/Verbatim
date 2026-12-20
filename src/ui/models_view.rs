@@ -83,11 +83,11 @@ pub fn show_models_view(
     ui.add_space(14.0);
 
     let categories = [
+        (ModelCategory::MediaTools, "Video Support"),
         (ModelCategory::WhisperGgml, "Whisper · 99 Languages"),
         (ModelCategory::OnnxAsr, "ONNX ASR · English"),
         (ModelCategory::Diarization, "Speaker Identification"),
         (ModelCategory::Vad, "Voice Activity Detection"),
-        (ModelCategory::MediaTools, "Video Support"),
     ];
 
     ScrollArea::vertical()
