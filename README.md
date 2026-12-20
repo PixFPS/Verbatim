@@ -27,7 +27,7 @@
 ## Get started
 
 1. Run the Windows installer and open **Verbatim** from the Start menu.
-2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack. For video files, also download FFmpeg.
+2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack. Some video files also need FFmpeg; see [Video and multiple audio tracks](#video-and-multiple-audio-tracks).
 3. Drop a recording or video into **Add Audio**, or record from your microphone or desktop audio. Choose the language, audio track, and whether to separate speakers.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
@@ -36,7 +36,9 @@ The installer contains no model weights. The Windows build uses Vulkan and needs
 
 ## Video and multiple audio tracks
 
-Verbatim transcribes the audio from video files, including MKV, MP4, MOV, AVI and WebM. WAV, MP3, FLAC, OGG and M4A work as is. Most video files need FFmpeg. Download it once from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe` and `ffprobe.exe`. You can also point **Settings** to your own copy.
+Verbatim transcribes the audio from audio and video files. Its built-in decoder reads WAV, MP3, FLAC, OGG Vorbis and M4A, plus MP4, MKV and WebM videos whose audio is AAC, MP3, FLAC or Vorbis. That covers most phone recordings, screen recordings and everyday MP4s.
+
+You need FFmpeg for Opus audio (used by most WebM and YouTube downloads), AC3, E-AC3 and DTS audio (common in film and TV rips), and other containers such as AVI and WMV. Download it once from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe` and `ffprobe.exe`. You can also point **Settings** to your own copy.
 
 If a file has more than one audio track, you choose which one to transcribe. For a recording with call audio and your microphone on separate tracks, such as one from OBS, Verbatim transcribes both and labels your lines with your name. Files with tracks in different languages default to the track the file marks as default, so two languages are never merged.
 
