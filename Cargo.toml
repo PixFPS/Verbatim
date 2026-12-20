@@ -59,8 +59,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
-# Recycle Bin for deleted projects; reads the installer's update-check choice.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell"] }
+# Recycle Bin for deleted projects, the installer's update-check choice, and the
+# taskbar-sized window icon (raw-window-handle gives eframe's window handle).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+raw-window-handle = "0.6"
 
 [profile.release]
 opt-level = 3

@@ -30,6 +30,43 @@ fn window_icon() -> egui::IconData {
     }
 }
 
+/// winit sets only the small (16 px) window icon. Started without a shortcut, as after
+/// an in-app update, the taskbar shows that small icon. Set both sizes from the
+/// executable's icon resource (id 1, see build.rs), which holds every size Windows uses.
+#[cfg(windows)]
+pub fn set_native_window_icons(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+        SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else { return };
+    let hwnd = win.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (kind, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+            let icon = LoadImageW(
+                module,
+                1 as *const u16, // MAKEINTRESOURCEW(1)
+                IMAGE_ICON,
+                GetSystemMetricsForDpi(cx, dpi),
+                GetSystemMetricsForDpi(cy, dpi),
+                LR_DEFAULTCOLOR,
+            );
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_native_window_icons(_frame: &eframe::Frame) {}
+
 #[test]
 fn window_icon_decodes() {
     let icon = window_icon();

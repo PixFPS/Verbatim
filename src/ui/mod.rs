@@ -97,6 +97,8 @@ pub struct VerbatimApp {
     update_available: Option<crate::update::UpdateInfo>,
     update_state: UpdateState,
     update_download_rx: Option<std::sync::mpsc::Receiver<crate::update::InstallProgress>>,
+    /// The taskbar-sized window icon is set on the first frame.
+    native_icons_set: bool,
 }
 
 /// Progress of the in-app update offered in the banner.
@@ -192,6 +194,7 @@ impl VerbatimApp {
             update_available: None,
             update_state: UpdateState::Offered,
             update_download_rx: None,
+            native_icons_set: false,
         }
     }
 
@@ -667,7 +670,11 @@ impl VerbatimApp {
 }
 
 impl eframe::App for VerbatimApp {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if !self.native_icons_set {
+            crate::set_native_window_icons(frame);
+            self.native_icons_set = true;
+        }
         self.poll_worker_events(ctx);
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {

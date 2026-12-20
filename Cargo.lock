@@ -5069,6 +5069,7 @@ dependencies = [
  "notify",
  "ort",
  "parking_lot",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "ring",
