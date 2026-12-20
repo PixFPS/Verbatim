@@ -29,7 +29,7 @@ if ($LASTEXITCODE -ne 0 -or !$tracked.Count) { throw 'No Git index found.' }
 git diff --quiet
 if ($LASTEXITCODE -ne 0) { throw 'Review and stage source edits before packaging.' }
 foreach ($path in $tracked) {
-    if ($path -cnotmatch '^(\.gitattributes|SECURITY\.md|THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|\.gitignore|\.github/workflows/release\.yml|Cargo\.(lock|toml)|build\.rs|LICENSE|README\.md|assets/(fonts/[\w-]+\.ttf|verbatim\.ico)|src/[\w/-]+\.rs|installer/(Verbatim\.iss|release\.ps1)|docs/screenshots/[\w-]+\.png)$') {
+    if ($path -cnotmatch '^(\.gitattributes|SECURITY\.md|THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|\.gitignore|\.github/workflows/release\.yml|Cargo\.(lock|toml)|build\.rs|LICENSE|README\.md|assets/(fonts/[\w-]+\.ttf|verbatim\.ico)|src/[\w/-]+\.rs|installer/(Verbatim\.iss|release\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)$') {
         throw "Unexpected file in release index: $path"
     }
     if ((Get-Item -Force -LiteralPath $path).Length -gt 1MB) { throw "Oversized source file: $path" }

@@ -82,3 +82,4 @@ Thumbs.db
 *.p12
 !/assets/fonts/OFL.txt
 !/docs/screenshots/*.png
+!/docs/logo.png

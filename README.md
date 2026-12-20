@@ -1,6 +1,20 @@
-# Verbatim
+<p align="center">
+  <img src="docs/logo.png" width="128" height="128" alt="Verbatim logo">
+</p>
 
-Transcribe a recording, label the speakers, and export a transcript or subtitles. Verbatim is an open-source Windows x64 desktop app built with Rust and egui.
+<h1 align="center">Verbatim</h1>
+
+<p align="center">
+  Transcribe a recording, label the speakers, and export a transcript or subtitles.<br>
+  An open-source Windows x64 desktop app built with Rust and egui.
+</p>
+
+<p align="center">
+  <a href="https://github.com/PixFPS/Verbatim/releases/latest"><img src="https://img.shields.io/github/v/release/PixFPS/Verbatim?color=8b5cf6" alt="Latest release"></a>
+  <a href="https://github.com/PixFPS/Verbatim/releases"><img src="https://img.shields.io/github/downloads/PixFPS/Verbatim/total?color=8b5cf6" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-8b5cf6" alt="Platform: Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
+</p>
 
 ## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.1/Verbatim-Setup-0.1.1-x64.exe)
 
