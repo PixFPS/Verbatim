@@ -1,6 +1,6 @@
 ; Verbatim Windows Installer Script (Inno Setup 6)
 #define MyAppName "Verbatim"
-#define MyAppVersion "0.1.6"
+#define MyAppVersion "0.1.7"
 #define MyAppPublisher "Verbatim"
 #define MyAppExeName "Verbatim.exe"
 
