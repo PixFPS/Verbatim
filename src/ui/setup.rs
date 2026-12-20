@@ -110,8 +110,6 @@ impl Setup {
                         ui.label(muted("Most MP4 and MKV files work without it. You can add it later in Models."));
                     }
                     ui.add_space(8.0);
-                    let base: u64 = setup_downloads(self.selected, false, is_model_installed)
-                        .iter().map(|m| m.size_mb).sum();
                     ui.label(semibold(selected.name));
                     ui.label(muted("Includes speaker identification and voice activity detection."));
                     if let Some(error) = &self.error {
@@ -125,14 +123,16 @@ impl Setup {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = if available {
+                                let base: u64 = setup_downloads(self.selected, false, is_model_installed)
+                                    .iter().map(|m| m.size_mb).sum();
                                 format!("Download · {base} MB")
                             } else {
-                                format!("Include FFmpeg · {} MB", base + ffmpeg.size_mb)
+                                format!("Include FFmpeg · +{} MB", ffmpeg.size_mb)
                             };
                             if ui.add(primary_button(&label)).clicked() {
                                 action = SetupAction::Start { include_ffmpeg: !available };
                             }
-                            if !available && ui.add(secondary_button(&format!("Skip FFmpeg · {base} MB"))).clicked() {
+                            if !available && ui.add(secondary_button("Skip FFmpeg")).clicked() {
                                 action = SetupAction::Start { include_ffmpeg: false };
                             }
                         });
