@@ -1,17 +1,15 @@
 use crate::audio::recorder::LiveRecorder;
-use crate::models::download::DownloadProgress;
-use crate::models::{catalog, is_model_installed, AsrBackend};
+use crate::models::AsrBackend;
 use crate::storage::AppSettings;
 use crate::theme::{
     self, action_button, muted, panel_frame, secondary_button, section_title, semibold,
-    status_badge, ACTIVE_STROKE, BORDER, CONTROL, GREEN, GREEN_BG, INK, MUTED, PANEL, PURPLE,
-    SURFACE_SUNKEN, WARN_BORDER, YELLOW, YELLOW_BG,
+    ACTIVE_STROKE, BORDER, CONTROL, GREEN, INK, MUTED, PANEL, PURPLE,
+    SURFACE_SUNKEN,
 };
 use crate::ui::recorder_view::{RecorderAction, RecorderViewState};
 use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Stroke, Ui, Vec2,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +24,6 @@ pub enum AddAudioAction {
     OpenUrlImport,
     OpenProjectFile,
     OpenPath(PathBuf),
-    QuickDownloadModel(String),
     GoToModels,
     Recorder(RecorderAction),
 }
@@ -36,7 +33,6 @@ pub fn show_add_audio_view(
     ui: &mut Ui,
     mode: &mut AddAudioMode,
     settings: &AppSettings,
-    active_downloads: &HashMap<String, DownloadProgress>,
     last_project_title: Option<&str>,
     last_project_path: Option<&PathBuf>,
     recorder_view: &mut RecorderViewState,
@@ -92,79 +88,6 @@ pub fn show_add_audio_view(
 
     ui.add_space(16.0);
 
-    // First-run model readiness banner: only purple button on screen while shown!
-    let has_any_local_asr = catalog()
-        .iter()
-        .filter(|m| m.backend.is_some())
-        .any(is_model_installed);
-    let show_setup_banner = settings.default_backend != AsrBackend::OpenAiApi && !has_any_local_asr;
-
-    if show_setup_banner {
-        let q5_dl = active_downloads.get("whisper-large-v3-turbo-q5");
-        egui::Frame::new()
-            .fill(Color32::from_rgb(0x23, 0x1d, 0x12))
-            .stroke(Stroke::new(1.0_f32, WARN_BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 12))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    status_badge(ui, "Setup", YELLOW, YELLOW_BG);
-                    ui.add_space(4.0);
-                    if let Some(prog) = q5_dl {
-                        let frac = prog
-                            .bytes_total
-                            .map(|t| prog.bytes_done as f32 / t.max(1) as f32)
-                            .unwrap_or(0.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Downloading Whisper Large v3 Turbo (Q5_0) · {:.0}% · {:.1} MB/s",
-                                frac * 100.0,
-                                prog.speed_mb_s
-                            ))
-                            .size(13.0)
-                            .color(INK),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(
-                                egui::ProgressBar::new(frac)
-                                    .desired_width(180.0)
-                                    .desired_height(6.0)
-                                    .fill(PURPLE),
-                            );
-                        });
-                    } else {
-                        ui.label(
-                            RichText::new(
-                                "No local transcription model is installed yet. Download the recommended Whisper Large v3 Turbo (Q5_0, 574 MB) to start.",
-                            )
-                            .size(13.0)
-                            .color(INK),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(secondary_button("All Models").min_size(Vec2::new(0.0, 34.0)))
-                                .clicked()
-                            {
-                                action = AddAudioAction::GoToModels;
-                            }
-                            if ui
-                                .add(
-                                    action_button("Download Turbo Q5", true)
-                                        .min_size(Vec2::new(0.0, 34.0)),
-                                )
-                                .clicked()
-                            {
-                                action = AddAudioAction::QuickDownloadModel(
-                                    "whisper-large-v3-turbo-q5".to_string(),
-                                );
-                            }
-                        });
-                    }
-                });
-            });
-        ui.add_space(14.0);
-    }
-
     match *mode {
         AddAudioMode::ImportFiles => {
             // Commercial-grade Drop Zone with dashed border, upload icon, and drag-hover highlight
@@ -216,7 +139,7 @@ pub fn show_add_audio_view(
                             ui.add_space(pad);
                             if ui
                                 .add(
-                                    action_button("Import Files", !show_setup_banner)
+                                    action_button("Import Files", true)
                                         .min_size(Vec2::new(136.0, 38.0)),
                                 )
                                 .clicked()

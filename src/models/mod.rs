@@ -102,6 +102,16 @@ pub struct ModelSpec {
 }
 
 pub const FFMPEG_ID: &str = "ffmpeg";
+pub const RECOMMENDED_ASR_ID: &str = "whisper-large-v3-turbo-q5";
+pub const DIARIZATION_ID: &str = "diarize-pyannote-wespeaker";
+pub const SILERO_ID: &str = "silero-vad-v5";
+pub const REQUIRED_MODEL_IDS: [&str; 2] = [DIARIZATION_ID, SILERO_ID];
+
+impl ModelSpec {
+    pub fn is_required(&self) -> bool {
+        REQUIRED_MODEL_IDS.contains(&self.id)
+    }
+}
 
 /// The FFmpeg copy installed from the Models tab, if both tools are present.
 pub fn managed_ffmpeg() -> Option<PathBuf> {
@@ -222,7 +232,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             archive_files: &[],
         },
         ModelSpec {
-            id: "whisper-large-v3-turbo-q5",
+            id: RECOMMENDED_ASR_ID,
             name: "Whisper Large v3 Turbo (Q5_0)",
             category: ModelCategory::WhisperGgml,
             backend: Some(AsrBackend::WhisperCpp),
@@ -374,7 +384,7 @@ pub fn catalog() -> Vec<ModelSpec> {
 
         // --- Speaker Diarization (Pyannote 3.0 + WeSpeaker ResNet34-LM) ---
         ModelSpec {
-            id: "diarize-pyannote-wespeaker",
+            id: DIARIZATION_ID,
             name: "Speaker Diarization Pack (Pyannote 3.0 + WeSpeaker)",
             category: ModelCategory::Diarization,
             backend: None,
@@ -418,7 +428,7 @@ pub fn catalog() -> Vec<ModelSpec> {
 
         // --- Silero VAD v5 ---
         ModelSpec {
-            id: "silero-vad-v5",
+            id: SILERO_ID,
             name: "Silero VAD v5",
             category: ModelCategory::Vad,
             backend: None,
@@ -443,17 +453,17 @@ pub fn find_spec(id: &str) -> Option<ModelSpec> {
 
 /// Check only the application model folder.
 pub fn is_model_installed(spec: &ModelSpec) -> bool {
-    if spec.id == "diarize-pyannote-wespeaker" {
-        return resolve_diarization_models().is_some();
-    }
     if spec.id == FFMPEG_ID {
         return managed_ffmpeg().is_some();
     }
     let root = models_dir();
-    spec.files.iter().all(|f| {
-        let p = root.join(f.relative_path);
-        p.exists() && p.metadata().map(|m| m.len() > 1024).unwrap_or(false)
-    })
+    spec.files
+        .iter()
+        .all(|f| model_file_present(&root.join(f.relative_path)))
+}
+
+fn model_file_present(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() && m.len() > 1024)
 }
 
 pub fn model_primary_path(spec: &ModelSpec) -> PathBuf {
@@ -472,7 +482,7 @@ pub fn resolve_diarization_models() -> Option<(PathBuf, PathBuf)> {
     let root = models_dir();
     let own_seg = root.join("diarize/pyannote-seg-3.0.onnx");
     let own_emb = root.join("diarize/wespeaker-resnet34.onnx");
-    if own_seg.exists() && own_emb.exists() {
+    if model_file_present(&own_seg) && model_file_present(&own_emb) {
         return Some((own_seg, own_emb));
     }
 
@@ -481,7 +491,7 @@ pub fn resolve_diarization_models() -> Option<(PathBuf, PathBuf)> {
 
 pub fn resolve_silero_vad() -> Option<PathBuf> {
     let p = models_dir().join("vad/silero_vad.onnx");
-    if p.exists() && p.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
+    if model_file_present(&p) {
         Some(p)
     } else {
         None
@@ -489,6 +499,9 @@ pub fn resolve_silero_vad() -> Option<PathBuf> {
 }
 
 pub fn delete_model(spec: &ModelSpec) -> anyhow::Result<()> {
+    if spec.is_required() {
+        anyhow::bail!("{} is required and cannot be removed.", spec.name);
+    }
     let root = models_dir();
     for f in spec.files {
         let p = root.join(f.relative_path);
@@ -503,6 +516,18 @@ pub fn delete_model(spec: &ModelSpec) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn only_speaker_and_voice_detection_models_are_protected() {
+    for model in catalog() {
+        assert_eq!(
+            model.is_required(),
+            matches!(model.category, ModelCategory::Diarization | ModelCategory::Vad),
+            "{}",
+            model.id
+        );
+    }
 }
 
 /// Scans for any user-imported custom `.bin` GGML models in `models/custom/`.

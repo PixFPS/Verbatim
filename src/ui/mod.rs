@@ -5,6 +5,7 @@ pub mod models_view;
 pub mod queue;
 pub mod recorder_view;
 pub mod settings_view;
+mod setup;
 pub mod workbench;
 
 use crate::audio::player::AudioPlayer;
@@ -25,6 +26,7 @@ use crate::ui::models_view::{show_models_view, ModelsAction};
 use crate::ui::queue::{show_queue_view, QueueAction};
 use crate::ui::recorder_view::{RecorderAction, RecorderViewState};
 use crate::ui::settings_view::show_settings_view;
+use crate::ui::setup::{Setup, SetupAction};
 use crate::ui::workbench::{WorkbenchAction, WorkbenchState};
 use crate::worker::{is_supported_media, WorkerCommand, WorkerEvent, WorkerHandle};
 use eframe::egui;
@@ -74,6 +76,7 @@ pub struct VerbatimApp {
     export_opts: ExportOptions,
 
     active_downloads: HashMap<String, DownloadProgress>,
+    setup: Setup,
 
     // Dialogs
     new_job_dialog: Option<NewTranscriptionDialog>,
@@ -176,6 +179,7 @@ impl VerbatimApp {
             recorder_view: RecorderViewState::default(),
             export_opts: ExportOptions::default(),
             active_downloads: HashMap::new(),
+            setup: Setup::default(),
             new_job_dialog: None,
             voice_count_dialog: VoiceCountDialog::default(),
             url_dialog: UrlImportDialog::default(),
@@ -384,6 +388,45 @@ impl VerbatimApp {
         self.status_line = "Started transcription job in background.".to_string();
     }
 
+    fn start_setup(&mut self, include_ffmpeg: bool) {
+        self.setup.start(include_ffmpeg);
+        if let Some(model) = self.setup.queue.front() {
+            self.start_download(model.id);
+        }
+    }
+
+    fn start_download(&mut self, id: &str) {
+        // A download started on the Models tab may already be part of setup.
+        if self.active_downloads.contains_key(id) {
+            return;
+        }
+        let Some(model) = crate::models::find_spec(id) else {
+            return;
+        };
+        let model_id = id.to_owned();
+        let command = WorkerCommand::DownloadModel {
+            model_id: model_id.clone(),
+        };
+        if self.worker.cmd_tx.send(command).is_err() {
+            self.status_line = "Could not start the download. Restart Verbatim and try again.".into();
+            self.setup.queue.clear();
+            return;
+        }
+        self.status_line = format!("Downloading {}…", model.name);
+        // Mark it busy before the first network response so another click cannot start it twice.
+        self.active_downloads.insert(
+            model_id.clone(),
+            DownloadProgress {
+                model_id,
+                file_index: 1,
+                file_count: model.files.len(),
+                bytes_done: 0,
+                bytes_total: None,
+                speed_mb_s: 0.0,
+            },
+        );
+    }
+
     fn poll_worker_events(&mut self, ctx: &Context) {
         let mut received = false;
         while let Ok(evt) = self.worker.evt_rx.try_recv() {
@@ -466,10 +509,24 @@ impl VerbatimApp {
                             }
                         }
                     }
-                    self.status_line = format!("Downloaded '{model_id}' and ready to transcribe.");
+                    if self.setup.queue.front().is_some_and(|m| m.id == model_id) {
+                        self.setup.queue.pop_front();
+                        if let Some(next) = self.setup.queue.front() {
+                            self.start_download(next.id);
+                        } else {
+                            self.setup = Setup::default();
+                            self.status_line = "Setup complete. Ready to transcribe.".into();
+                        }
+                    } else {
+                        self.status_line = format!("Downloaded '{model_id}'.");
+                    }
                 }
                 WorkerEvent::DownloadFailed { model_id, error } => {
                     self.active_downloads.remove(&model_id);
+                    if self.setup.queue.front().is_some_and(|m| m.id == model_id) {
+                        self.setup.stop(&self.settings);
+                        self.setup.error = Some(format!("{error}. Choose a download option to resume."));
+                    }
                     self.status_line = format!("Download failed for '{model_id}': {error}");
                 }
                 WorkerEvent::LiveTranscriptUpdated { text } => {
@@ -787,6 +844,7 @@ impl eframe::App for VerbatimApp {
                 });
         }
 
+        let show_setup = self.tab == ActiveTab::AddAudio && self.setup.visible(&self.settings);
         // Bottom Status Bar (clean project breadcrumb, no legacy names or hash paths)
         TopBottomPanel::bottom("verbatim_status_bar")
             .frame(
@@ -819,6 +877,9 @@ impl eframe::App for VerbatimApp {
                                 )
                             };
                         ui.label(muted(display_status)).on_hover_text(tooltip);
+                        if show_setup {
+                            return;
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let model_spec =
                                 crate::models::find_spec(&self.settings.default_model_id);
@@ -866,6 +927,16 @@ impl eframe::App for VerbatimApp {
             )
             .show(ctx, |ui| {
                 theme::centered(ui, max_content_w, |ui| match self.tab {
+                ActiveTab::AddAudio if show_setup => {
+                    match self.setup.show(ui, &self.settings, &self.active_downloads) {
+                        SetupAction::None => {}
+                        SetupAction::Start { include_ffmpeg } => self.start_setup(include_ffmpeg),
+                        SetupAction::Cancel(id) => {
+                            let _ = self.worker.cmd_tx.send(WorkerCommand::CancelDownload(id));
+                        }
+                        SetupAction::OpenProject => self.open_project_file_dialog(),
+                    }
+                }
                 ActiveTab::AddAudio => {
                     let last_title = self.workbench.project.as_ref().map(|p| p.title.clone());
                     let last_path = self
@@ -877,7 +948,6 @@ impl eframe::App for VerbatimApp {
                         ui,
                         &mut self.add_audio_mode,
                         &self.settings,
-                        &self.active_downloads,
                         last_title.as_deref(),
                         last_path.as_ref(),
                         &mut self.recorder_view,
@@ -888,12 +958,6 @@ impl eframe::App for VerbatimApp {
                         AddAudioAction::OpenUrlImport => self.url_dialog.open = true,
                         AddAudioAction::OpenProjectFile => self.open_project_file_dialog(),
                         AddAudioAction::OpenPath(p) => self.open_project_path(p),
-                        AddAudioAction::QuickDownloadModel(model_id) => {
-                            let _ = self.worker.cmd_tx.send(WorkerCommand::DownloadModel {
-                                model_id: model_id.clone(),
-                            });
-                            self.status_line = format!("Downloading '{model_id}'...");
-                        }
                         AddAudioAction::GoToModels => self.tab = ActiveTab::Models,
                         AddAudioAction::Recorder(rec_act) => match rec_act {
                             RecorderAction::None => {}
@@ -1006,14 +1070,18 @@ impl eframe::App for VerbatimApp {
                     }
                 }
                 ActiveTab::Models => {
-                    match show_models_view(ui, &self.settings, &self.active_downloads) {
+                    match show_models_view(
+                        ui,
+                        &self.settings,
+                        &self.active_downloads,
+                        !self.setup.queue.is_empty(),
+                    ) {
                         ModelsAction::None => {}
-                        ModelsAction::Download(model_id) => {
-                            let _ = self.worker.cmd_tx.send(WorkerCommand::DownloadModel {
-                                model_id: model_id.clone(),
-                            });
-                            self.status_line = format!("Downloading model '{model_id}'...");
+                        ModelsAction::ChooseModel(id) => {
+                            self.setup.choose_model(id, &self.settings);
+                            self.tab = ActiveTab::AddAudio;
                         }
+                        ModelsAction::Download(model_id) => self.start_download(&model_id),
                         ModelsAction::CancelDownload(model_id) => {
                             let _ = self
                                 .worker

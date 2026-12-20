@@ -1,7 +1,7 @@
 use crate::models::download::DownloadProgress;
 use crate::models::{
     catalog, delete_model, is_model_installed, list_custom_ggml_models, models_dir,
-    resolve_diarization_models, AsrBackend, ModelCategory,
+    AsrBackend, ModelCategory, RECOMMENDED_ASR_ID,
 };
 use crate::storage::AppSettings;
 use crate::theme::{
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 pub enum ModelsAction {
     None,
+    ChooseModel(&'static str),
     Download(String),
     CancelDownload(String),
     ImportCustomGgml,
@@ -25,6 +26,7 @@ pub fn show_models_view(
     ui: &mut Ui,
     settings: &AppSettings,
     active_downloads: &HashMap<String, DownloadProgress>,
+    setting_up: bool,
 ) -> ModelsAction {
     let mut action = ModelsAction::None;
 
@@ -77,9 +79,16 @@ pub fn show_models_view(
     });
 
     ui.add_space(4.0);
-    ui.label(muted(
-        "Whisper models accelerate on Vulkan GPU; Moonshine, Parakeet, Diarization, and Silero VAD run locally via ONNX Runtime. FFmpeg reads audio formats the built-in decoder can't.",
-    ));
+    let first_setup = !any_local_asr_installed && settings.default_backend != AsrBackend::OpenAiApi;
+    if first_setup {
+        ui.label(muted(
+            "Choose a transcription model to start setup. Speaker identification and Silero VAD are included. FFmpeg is optional.",
+        ));
+    } else {
+        ui.label(muted(
+            "Whisper models accelerate on Vulkan GPU; Moonshine, Parakeet, Diarization, and Silero VAD run locally via ONNX Runtime. FFmpeg reads audio formats the built-in decoder can't.",
+        ));
+    }
     ui.add_space(14.0);
 
     let categories = [
@@ -100,7 +109,7 @@ pub fn show_models_view(
                 group.sort_by_key(|m| {
                     let is_def = settings.default_model_id == m.id;
                     let inst = is_model_installed(m);
-                    let rec = m.id == "whisper-large-v3-turbo-q5";
+                    let rec = m.id == RECOMMENDED_ASR_ID;
                     (
                         if is_def && inst {
                             0u8
@@ -129,7 +138,7 @@ pub fn show_models_view(
                 for spec in group {
                     let installed = is_model_installed(spec);
                     let is_default = settings.default_model_id == spec.id;
-                    let is_recommended = spec.id == "whisper-large-v3-turbo-q5";
+                    let is_recommended = spec.id == RECOMMENDED_ASR_ID;
                     let dl_prog = active_downloads.get(spec.id);
 
                     let border_col = if is_default && installed {
@@ -179,19 +188,6 @@ pub fn show_models_view(
                                                     YELLOW_BG,
                                                 );
                                             }
-                                            if spec.id == "diarize-pyannote-wespeaker"
-                                                && installed
-                                                && resolve_diarization_models()
-                                                    .map(|(p, _)| !p.starts_with(models_dir()))
-                                                    .unwrap_or(false)
-                                            {
-                                                status_badge(
-                                                    ui,
-                                                    "Linked Locally",
-                                                    GREEN,
-                                                    GREEN_BG,
-                                                );
-                                            }
                                         });
                                         ui.add_space(2.0);
                                         ui.label(muted(spec.description));
@@ -228,6 +224,10 @@ pub fn show_models_view(
                                                     prog.file_count
                                                 )));
                                             });
+                                        } else if installed && spec.is_required() {
+                                            status_badge(ui, "Installed", GREEN, GREEN_BG);
+                                        } else if setting_up && (spec.backend.is_some() || spec.is_required()) {
+                                            ui.label(muted("Setup in progress"));
                                         } else if installed {
                                             let del_btn = egui::Button::new(
                                                 RichText::new("Delete").size(13.0).color(MUTED),
@@ -268,14 +268,19 @@ pub fn show_models_view(
                                             // ONLY one purple button on the entire Models page: Recommended when no ASR model is installed!
                                             let use_primary =
                                                 is_recommended && !any_local_asr_installed;
+                                            let choose = spec.backend.is_some() && first_setup;
                                             if ui
                                                 .add(
-                                                    action_button("Download", use_primary)
+                                                    action_button(if choose { "Choose" } else { "Download" }, use_primary)
                                                         .min_size(Vec2::new(98.0, 32.0)),
                                                 )
                                                 .clicked()
                                             {
-                                                action = ModelsAction::Download(spec.id.to_string());
+                                                action = if choose {
+                                                    ModelsAction::ChooseModel(spec.id)
+                                                } else {
+                                                    ModelsAction::Download(spec.id.to_string())
+                                                };
                                             }
                                         }
                                     });

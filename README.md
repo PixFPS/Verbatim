@@ -27,7 +27,7 @@
 ## Get started
 
 1. Run the Windows installer and open **Verbatim** from the Start menu.
-2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack. Some video files also need FFmpeg; see [Video and multiple audio tracks](#video-and-multiple-audio-tracks).
+2. In **Add Audio**, choose a transcription model and click **Continue**. Choose **Include FFmpeg** for extra media formats or **Skip FFmpeg** to start without it. Verbatim uses an existing copy if it finds one. Setup automatically installs the Speaker Diarization Pack and Silero VAD. These two components stay installed when you change models.
 3. Drop a recording or video into **Add Audio**, or record from your microphone or desktop audio. Choose the language, audio track, and whether to separate speakers.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
@@ -38,7 +38,7 @@ The installer contains no model weights. The Windows build uses Vulkan and needs
 
 Verbatim transcribes the audio from audio and video files. Its built-in decoder reads WAV, MP3, FLAC, OGG Vorbis and M4A, plus MP4, MKV and WebM videos whose audio is AAC, MP3, FLAC or Vorbis. That covers most phone recordings, screen recordings and everyday MP4s.
 
-You need FFmpeg for Opus audio (used by most WebM and YouTube downloads), AC3, E-AC3 and DTS audio (common in film and TV rips), and other containers such as AVI and WMV. Download it once from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe` and `ffprobe.exe`. You can also point **Settings** to your own copy.
+You need FFmpeg for Opus audio (used by most WebM and YouTube downloads), AC3, E-AC3 and DTS audio (common in film and TV rips), and other containers such as AVI and WMV. Download it during setup or later from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe`, `ffprobe.exe` and the license. You can also point **Settings** to your own copy.
 
 If a file has more than one audio track, you choose which one to transcribe. For a recording with call audio and your microphone on separate tracks, such as one from OBS, Verbatim transcribes both and labels your lines with your name. Files with tracks in different languages default to the track the file marks as default, so two languages are never merged.
 
@@ -67,7 +67,7 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 | Action | Behavior | Source |
 | --- | --- | --- |
 | Transcribe a local file | Whisper.cpp, Moonshine and Parakeet process samples locally. Speaker separation and voice activity detection also run locally. | [Engine selection](src/engines/mod.rs), [speaker separation](src/diarize/mod.rs), [voice detection](src/audio/vad.rs) |
-| Download a model or FFmpeg | The app requests the selected files from Hugging Face or GitHub over HTTPS. FFmpeg must match a pinned SHA-256 hash before it's unpacked. Downloads are separate from the app. | [Model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
+| Set up local transcription or download a model | The app requests files from Hugging Face or GitHub over HTTPS. First-time setup includes the Speaker Diarization Pack and Silero VAD. FFmpeg downloads only if you choose it and must match a pinned SHA-256 hash before it's unpacked. | [Setup](src/ui/setup.rs), [model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
 | Start the app | Unless you turn it off, the app asks GitHub's API for the latest release tag over HTTPS. The request has a `Verbatim/<version>` User-Agent and nothing else about you. A newer version shows a link to its release page; nothing is downloaded or installed. Turn this off in the installer or in **Settings → Updates**. | [Update check](src/update.rs) |
 | Choose the API backend | Audio chunks, the prompt and transcription options go to the active endpoint. This also applies to live preview and watched folders when the API backend is selected. | [Request construction](src/engines/cloud_api.rs), [job processing](src/worker/mod.rs) |
 | Import a URL | The app contacts the supplied URL or invokes yt-dlp. Downloaded files can remain in the temporary folder. | [URL import](src/ui/mod.rs) |

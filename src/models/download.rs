@@ -1,5 +1,6 @@
-use crate::models::{models_dir, ModelSpec};
+use crate::models::{find_spec, model_file_present, models_dir, ModelSpec, FFMPEG_ID, REQUIRED_MODEL_IDS};
 use anyhow::{anyhow, Context, Result};
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -15,6 +16,61 @@ pub struct DownloadProgress {
     pub bytes_done: u64,
     pub bytes_total: Option<u64>,
     pub speed_mb_s: f64,
+}
+
+// The transcription model marks setup as complete, so install it last.
+pub fn setup_downloads(
+    asr_id: &str,
+    include_ffmpeg: bool,
+    installed: impl Fn(&ModelSpec) -> bool,
+) -> VecDeque<ModelSpec> {
+    REQUIRED_MODEL_IDS
+        .into_iter()
+        .chain(include_ffmpeg.then_some(FFMPEG_ID))
+        .chain([asr_id])
+        .map(|id| find_spec(id).expect("setup model must be in the catalog"))
+        .filter(|model| !installed(model))
+        .collect()
+}
+
+#[test]
+fn first_setup_installs_both_packs_before_whisper() {
+    use crate::models::{DIARIZATION_ID, RECOMMENDED_ASR_ID, SILERO_ID};
+    let queue = setup_downloads(RECOMMENDED_ASR_ID, false, |_| false);
+    assert_eq!(
+        queue.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [DIARIZATION_ID, SILERO_ID, RECOMMENDED_ASR_ID]
+    );
+    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 608);
+    assert_eq!(queue[0].files.len(), 2);
+}
+
+#[test]
+fn ffmpeg_is_optional_and_never_downloaded_twice() {
+    use crate::models::RECOMMENDED_ASR_ID;
+    let queue = setup_downloads(RECOMMENDED_ASR_ID, true, |_| false);
+    assert_eq!(queue.len(), 4);
+    assert_eq!(queue[2].id, FFMPEG_ID);
+    assert_eq!(queue[3].id, RECOMMENDED_ASR_ID);
+    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 722);
+    let queue = setup_downloads(RECOMMENDED_ASR_ID, true, |m| m.id == FFMPEG_ID);
+    assert!(!queue.iter().any(|m| m.id == FFMPEG_ID));
+}
+
+#[test]
+fn setup_skips_installed_packs_and_keeps_the_chosen_model() {
+    use crate::models::{DIARIZATION_ID, SILERO_ID};
+    for (installed, remaining) in [(DIARIZATION_ID, SILERO_ID), (SILERO_ID, DIARIZATION_ID)] {
+        let queue = setup_downloads("whisper-base", false, |m| m.id == installed);
+        assert_eq!(
+            queue.iter().map(|m| m.id).collect::<Vec<_>>(),
+            [remaining, "whisper-base"]
+        );
+    }
+    let queue = setup_downloads("whisper-base", false, |m| m.backend.is_none());
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].id, "whisper-base");
+    assert!(setup_downloads("whisper-base", false, |_| true).is_empty());
 }
 
 pub fn download_model<F>(
@@ -41,7 +97,7 @@ where
         }
 
         let target = root.join(file_spec.relative_path);
-        if target.exists() && target.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
+        if model_file_present(&target) {
             continue;
         }
         if let Some(parent) = target.parent() {
