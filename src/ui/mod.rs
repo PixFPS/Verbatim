@@ -95,6 +95,17 @@ pub struct VerbatimApp {
     confirm_delete_project: bool,
     update_rx: Option<std::sync::mpsc::Receiver<crate::update::UpdateInfo>>,
     update_available: Option<crate::update::UpdateInfo>,
+    update_state: UpdateState,
+    update_download_rx: Option<std::sync::mpsc::Receiver<crate::update::InstallProgress>>,
+}
+
+/// Progress of the in-app update offered in the banner.
+enum UpdateState {
+    Offered,
+    Downloading(Option<f32>),
+    /// Verified installer waiting for running work to finish.
+    Ready(PathBuf),
+    Failed(String),
 }
 
 impl VerbatimApp {
@@ -179,6 +190,8 @@ impl VerbatimApp {
             confirm_delete_project: false,
             update_rx,
             update_available: None,
+            update_state: UpdateState::Offered,
+            update_download_rx: None,
         }
     }
 
@@ -607,6 +620,52 @@ impl VerbatimApp {
     }
 }
 
+impl VerbatimApp {
+    /// Work that closing the app would interrupt.
+    fn busy_for_update(&self) -> bool {
+        self.jobs.iter().any(|j| j.status == JobStatus::Running)
+            || self.reclustering
+            || self.recorder.active
+            || !self.active_downloads.is_empty()
+    }
+
+    fn poll_update_download(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.update_download_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(crate::update::InstallProgress::Downloading(f)) => {
+                        self.update_state = UpdateState::Downloading(f);
+                    }
+                    Ok(crate::update::InstallProgress::Ready(path)) => {
+                        self.update_state = UpdateState::Ready(path);
+                    }
+                    Ok(crate::update::InstallProgress::Failed(e)) => {
+                        self.update_state = UpdateState::Failed(e);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.update_download_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+        // Install as soon as nothing would be interrupted; the installer reopens Verbatim.
+        if let UpdateState::Ready(path) = &self.update_state {
+            if !self.busy_for_update() {
+                match crate::update::run_installer(path) {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => {
+                        self.update_state = UpdateState::Failed(format!("Could not start the installer: {e}"))
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+    }
+}
+
 impl eframe::App for VerbatimApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_worker_events(ctx);
@@ -620,6 +679,7 @@ impl eframe::App for VerbatimApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        self.poll_update_download(ctx);
 
         // Global shortcuts
         if !ctx.wants_keyboard_input() {
@@ -807,26 +867,67 @@ impl eframe::App for VerbatimApp {
                 )
                 .show(ctx, |ui| {
                     theme::centered(ui, header_w, |ui| {
+                        let busy = self.busy_for_update();
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
+                            let text = match &self.update_state {
+                                UpdateState::Offered => format!(
                                     "Verbatim {} is available. You have {}.",
                                     info.version,
                                     env!("CARGO_PKG_VERSION")
-                                ))
-                                .color(INK),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(theme::secondary_button("Not Now")).clicked() {
-                                    self.update_available = None;
+                                ),
+                                UpdateState::Downloading(Some(f)) => format!(
+                                    "Downloading Verbatim {}… {:.0}%",
+                                    info.version,
+                                    f * 100.0
+                                ),
+                                UpdateState::Downloading(None) => {
+                                    format!("Downloading Verbatim {}…", info.version)
                                 }
-                                if ui
-                                    .add(theme::primary_button("Get the Update"))
-                                    .on_hover_text(&info.url)
-                                    .clicked()
-                                {
-                                    ctx.open_url(egui::OpenUrl::new_tab(&info.url));
-                                    self.update_available = None;
+                                UpdateState::Ready(_) => format!(
+                                    "Verbatim {} is ready. It installs when the current work finishes.",
+                                    info.version
+                                ),
+                                UpdateState::Failed(e) => format!("Update failed: {e}"),
+                            };
+                            ui.label(RichText::new(text).color(INK));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                match &self.update_state {
+                                    UpdateState::Offered | UpdateState::Failed(_) => {
+                                        if ui.add(theme::secondary_button("Not Now")).clicked() {
+                                            self.update_available = None;
+                                            self.update_state = UpdateState::Offered;
+                                        }
+                                        if crate::update::can_self_update() {
+                                            let label = if matches!(self.update_state, UpdateState::Failed(_)) {
+                                                "Try Again"
+                                            } else {
+                                                "Update Now"
+                                            };
+                                            if ui
+                                                .add(theme::primary_button(label))
+                                                .on_hover_text(if busy {
+                                                    "Downloads now and installs when the current work finishes. Verbatim restarts on the new version."
+                                                } else {
+                                                    "Downloads, installs and restarts Verbatim on the new version."
+                                                })
+                                                .clicked()
+                                            {
+                                                self.update_state = UpdateState::Downloading(None);
+                                                self.update_download_rx = Some(crate::update::spawn_download(
+                                                    info.version.clone(),
+                                                    ctx.clone(),
+                                                ));
+                                            }
+                                        } else if ui
+                                            .add(theme::primary_button("Open Release Page"))
+                                            .on_hover_text("This copy wasn't installed with the Verbatim installer, so it can't update itself.")
+                                            .clicked()
+                                        {
+                                            ctx.open_url(egui::OpenUrl::new_tab(&info.url));
+                                            self.update_available = None;
+                                        }
+                                    }
+                                    UpdateState::Downloading(_) | UpdateState::Ready(_) => {}
                                 }
                             });
                         });

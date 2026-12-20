@@ -131,7 +131,7 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                             if ui
                                 .checkbox(
                                     &mut settings.check_for_updates,
-                                    "Check GitHub for a new version when Verbatim starts",
+                                    "Check for updates when Verbatim starts",
                                 )
                                 .changed()
                             {

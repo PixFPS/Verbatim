@@ -32,7 +32,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 ; Opt-out. Verbatim reads this choice once on its next start; Settings can change it later.
-Name: "updatecheck"; Description: "Check GitHub for a new version when Verbatim starts"; GroupDescription: "Updates:"
+Name: "updatecheck"; Description: "Check for updates when Verbatim starts"; GroupDescription: "Updates:"
 
 ; Keep the payload explicit. Never include a directory or wildcard.
 [Files]
@@ -57,3 +57,11 @@ Root: HKA; Subkey: "Software\Verbatim"; ValueType: dword; ValueName: "InstallerC
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; In-app updates run this installer with /SILENT /relaunch=1 and reopen Verbatim afterwards.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: RelaunchAfterUpdate
+
+[Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

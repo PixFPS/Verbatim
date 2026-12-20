@@ -188,7 +188,7 @@ where
     Ok(())
 }
 
-fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
+pub(crate) fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
     let mut file = File::open(path)?;
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buf = vec![0u8; 256 * 1024];
