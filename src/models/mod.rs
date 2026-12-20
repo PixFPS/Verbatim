@@ -404,7 +404,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             category: ModelCategory::MediaTools,
             backend: None,
             size_mb: 114,
-            description: "Reads the audio from video files (MKV, MP4, MOV, AVI, WebM) and lists every audio track. Needed for AC3, E-AC3, DTS and Opus audio.",
+            description: "Needed for Opus, AC3, E-AC3 and DTS audio, and for AVI and WMV files. Most MP4 and MKV files work without it. Also shows each track's title and bitrate.",
             languages: "Any",
             speed_hint: "One-time download",
             files: &[ModelFileSpec {

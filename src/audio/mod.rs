@@ -79,6 +79,18 @@ fn alternate_language_tracks_are_not_split_into_mic_and_call() {
     assert_eq!(default_track_selection(&[track(0, "und", true)]), (0, None));
 }
 
+#[test]
+fn builtin_decoder_support_is_reported_per_track() {
+    let dir = std::env::temp_dir().join(format!("verbatim-test-{}", std::process::id()));
+    let wav = dir.join("tone.wav");
+    write_wav_16k(&wav, &vec![0.0; 1600]).unwrap();
+    assert_eq!(builtin_decodable_tracks(&wav), vec![true]);
+    let junk = dir.join("not-media.mkv");
+    std::fs::write(&junk, b"not a media file").unwrap();
+    assert!(builtin_decodable_tracks(&junk).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 impl AudioTrackInfo {
     pub fn display_label(&self) -> String {
         let mut parts = vec![format!("Track {}", self.index + 1)];
@@ -252,6 +264,36 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
         language: String::new(),
         is_default: true,
     }]
+}
+
+/// For each track `decode_via_symphonia` can index, whether the built-in decoder
+/// can read it without FFmpeg. Empty when the container itself isn't supported.
+pub fn builtin_decodable_tracks(path: &Path) -> Vec<bool> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let Ok(probed) = symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    ) else {
+        return Vec::new();
+    };
+    let codecs = symphonia::default::get_codecs();
+    probed
+        .format
+        .tracks()
+        .iter()
+        .filter(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .filter(|t| t.codec_params.sample_rate.is_some())
+        .map(|t| codecs.get_codec(t.codec_params.codec).is_some())
+        .collect()
 }
 
 /// Lists audio tracks in the same order `decode_via_symphonia` indexes them.
@@ -568,3 +610,4 @@ pub fn resample_linear(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> 
     }
     out
 }
+

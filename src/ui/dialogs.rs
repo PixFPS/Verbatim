@@ -1,4 +1,7 @@
-use crate::audio::{default_track_selection, find_ffmpeg, probe_audio_tracks, AudioTrackInfo};
+use crate::audio::{
+    builtin_decodable_tracks, default_track_selection, find_ffmpeg, probe_audio_tracks,
+    AudioTrackInfo,
+};
 use crate::engines::{language_label, LANGUAGES};
 use crate::models::{catalog, list_custom_ggml_models, AsrBackend};
 use crate::project::export::{export_project, ExportFormat, ExportOptions};
@@ -26,11 +29,11 @@ pub struct NewTranscriptionDialog {
     pub speaker_count: usize,
     pub use_vad: bool,
     pub initial_prompt: String,
-    /// A video file was chosen and FFmpeg isn't available.
-    pub ffmpeg_missing_for_video: bool,
+    pub ffmpeg_available: bool,
+    /// Per file, per track: whether the built-in decoder can read it.
+    /// Only filled when FFmpeg isn't available.
+    pub builtin_support: Vec<Vec<bool>>,
 }
-
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "ts", "m2ts", "mts"];
 
 impl NewTranscriptionDialog {
     pub fn open_for_files(files: Vec<PathBuf>, settings: &AppSettings) -> Self {
@@ -57,12 +60,12 @@ impl NewTranscriptionDialog {
 
         let (audio_track, mic_track) = default_track_selection(&tracks);
 
-        let has_video = files.iter().any(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        });
-        let ffmpeg_missing_for_video = has_video && find_ffmpeg(&settings.ffmpeg_override).is_none();
+        let ffmpeg_available = find_ffmpeg(&settings.ffmpeg_override).is_some();
+        let builtin_support = if ffmpeg_available {
+            Vec::new()
+        } else {
+            files.iter().map(|p| builtin_decodable_tracks(p)).collect()
+        };
 
         Self {
             open: true,
@@ -80,7 +83,27 @@ impl NewTranscriptionDialog {
             speaker_count: 0,
             use_vad: settings.use_vad_by_default,
             initial_prompt: settings.default_initial_prompt.clone(),
-            ffmpeg_missing_for_video,
+            ffmpeg_available,
+            builtin_support,
+        }
+    }
+
+    /// True when a chosen track can only be read with FFmpeg, and FFmpeg isn't available.
+    fn needs_ffmpeg(&self) -> bool {
+        if self.ffmpeg_available {
+            return false;
+        }
+        let readable = |file: usize, track: usize| {
+            self.builtin_support
+                .get(file)
+                .and_then(|tracks| tracks.get(track))
+                .copied()
+                .unwrap_or(false)
+        };
+        if self.files.len() == 1 {
+            !readable(0, self.audio_track) || self.mic_track.is_some_and(|m| !readable(0, m))
+        } else {
+            (0..self.files.len()).any(|f| !readable(f, 0))
         }
     }
 
@@ -132,14 +155,14 @@ impl NewTranscriptionDialog {
                     format!("{} files queued for batch transcription", self.files.len())
                 };
                 ui.label(muted(file_summary));
-                if self.ffmpeg_missing_for_video {
+                if self.needs_ffmpeg() {
+                    let warning = if self.files.len() == 1 {
+                        "Verbatim needs FFmpeg to read this audio. Download it from Models → Video Support, then try again."
+                    } else {
+                        "Some of these files need FFmpeg to read their audio. Download it from Models → Video Support, then try again."
+                    };
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(
-                            "Many video files need FFmpeg to read their audio. If this one fails, download FFmpeg from the Models tab and try again.",
-                        )
-                        .color(crate::theme::YELLOW),
-                    );
+                    ui.label(RichText::new(warning).color(crate::theme::YELLOW));
                 }
                 ui.add_space(12.0);
 

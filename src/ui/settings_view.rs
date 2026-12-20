@@ -407,7 +407,7 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                         } else {
                             status_badge(ui, "Built-in Decoder Only", YELLOW, YELLOW_BG);
                             ui.label(muted(
-                                "WAV, MP3, FLAC, OGG and M4A work as is. Download FFmpeg from the Models tab for video files and multi-track recordings.",
+                                "Reads WAV, MP3, FLAC, OGG Vorbis and M4A, plus MP4, MKV and WebM with AAC, MP3, FLAC or Vorbis audio. Download FFmpeg from the Models tab for Opus, AC3, E-AC3 and DTS audio, or AVI and WMV files.",
                             ));
                         }
                     });
