@@ -2,6 +2,7 @@ use crate::models::{models_dir, ModelSpec};
 use anyhow::{anyhow, Context, Result};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -114,5 +115,75 @@ where
         });
     }
 
+    if let Some(dir) = spec.archive_extract_dir {
+        for file_spec in spec.files {
+            let archive = root.join(file_spec.relative_path);
+            if let Some(expected) = spec.archive_sha256 {
+                if let Err(e) = verify_sha256(&archive, expected) {
+                    let _ = fs::remove_file(&archive);
+                    return Err(e);
+                }
+            }
+            extract_named_files(&archive, &root.join(dir), spec.archive_files)?;
+            let _ = fs::remove_file(&archive);
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
+    let mut file = File::open(path)?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    let actual: String = ctx
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return Err(anyhow!("Downloaded file failed its SHA-256 check and was deleted"));
+    }
+    Ok(())
+}
+
+/// Unpacks only entries whose file name is in `keep`, flattened into `dest`.
+/// Using the bare file name means archive paths can never escape `dest`.
+fn extract_named_files(archive: &Path, dest: &Path, keep: &[&str]) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)
+        .with_context(|| format!("Could not open {}", archive.display()))?;
+    fs::create_dir_all(dest)?;
+    let mut found = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.name()?.rsplit('/').next().map(str::to_string) else {
+            continue;
+        };
+        if !keep.contains(&name.as_str()) {
+            continue;
+        }
+        let target = dest.join(&name);
+        let tmp = target.with_extension("part");
+        let mut out = File::create(&tmp)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.flush()?;
+        drop(out);
+        fs::rename(&tmp, &target)?;
+        found += 1;
+    }
+    if found != keep.len() {
+        return Err(anyhow!("The downloaded archive is missing expected files"));
+    }
     Ok(())
 }

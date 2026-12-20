@@ -7,7 +7,7 @@ Start at [main.rs](src/main.rs). The [interface](src/ui/mod.rs) creates jobs, th
 - For local processing, download models first, use a local backend and open a file from disk. URL import and model downloads require network access.
 - API mode sends audio and the initial prompt to the selected provider. Check the active endpoint before recording, enabling live preview, or enabling Folder Watch. Remote API endpoints require HTTPS. Loopback servers can use HTTP. API redirects are disabled.
 - The API key field is excluded from saved settings. The base URL, prompts, and job information can be saved. Do not put credentials in URLs or prompts.
-- Model downloads use HTTPS and basic size checks. The app does not verify publisher signatures or pin a digest for each model. Only load models and external tools you trust.
+- Model downloads use HTTPS and basic size checks. The app does not verify publisher signatures or pin a digest for each model. The FFmpeg download is pinned to one SHA-256 digest and is deleted if it does not match. Only load models and external tools you trust.
 - The optional `--screenshot` argument saves an image of the app to a specified path. Screenshots may contain private content.
 
 ## Local files

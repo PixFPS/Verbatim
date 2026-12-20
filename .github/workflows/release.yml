@@ -2,7 +2,7 @@ name: Build and release Windows installer
 
 on:
   push:
-    tags: ['v0.1.0']
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,10 @@ jobs:
           $env:VULKAN_SDK = 'C:\VulkanSDK\1.4.370.0'
           $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
           $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+            if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match Cargo version $version" }
+          }
           ./installer/release.ps1 -Compiler C:\vt-inno\ISCC.exe
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -44,13 +48,13 @@ jobs:
           name: windows-release
           if-no-files-found: error
           path: |
-            dist/Verbatim-Setup-0.1.0-x64.exe
+            dist/Verbatim-Setup-*-x64.exe
             dist/Verbatim.exe
             dist/SHA256SUMS
 
   publish:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.1.0'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,9 +70,9 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            Verbatim-Setup-0.1.0-x64.exe
+            Verbatim-Setup-*-x64.exe
             Verbatim.exe
       - name: Publish only checked files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Verbatim-Setup-0.1.0-x64.exe Verbatim.exe SHA256SUMS
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Verbatim-Setup-*-x64.exe Verbatim.exe SHA256SUMS

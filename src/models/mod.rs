@@ -36,6 +36,7 @@ pub enum ModelCategory {
     OnnxAsr,
     Diarization,
     Vad,
+    MediaTools,
 }
 
 impl ModelCategory {
@@ -45,6 +46,7 @@ impl ModelCategory {
             ModelCategory::OnnxAsr => "ONNX ASR (Moonshine / Parakeet)",
             ModelCategory::Diarization => "Speaker Identification",
             ModelCategory::Vad => "Voice Activity Detection",
+            ModelCategory::MediaTools => "Video Support",
         }
     }
 }
@@ -92,7 +94,20 @@ pub struct ModelSpec {
     pub languages: &'static str,
     pub speed_hint: &'static str,
     pub files: &'static [ModelFileSpec],
+    /// For archive downloads: the folder to unpack into, the archive's SHA-256,
+    /// and the only file names to keep from it.
     pub archive_extract_dir: Option<&'static str>,
+    pub archive_sha256: Option<&'static str>,
+    pub archive_files: &'static [&'static str],
+}
+
+pub const FFMPEG_ID: &str = "ffmpeg";
+
+/// The FFmpeg copy installed from the Models tab, if both tools are present.
+pub fn managed_ffmpeg() -> Option<PathBuf> {
+    let dir = models_dir().join("tools").join("ffmpeg");
+    let ffmpeg = dir.join("ffmpeg.exe");
+    (ffmpeg.is_file() && dir.join("ffprobe.exe").is_file()).then_some(ffmpeg)
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -135,6 +150,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-base",
@@ -150,6 +167,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-small",
@@ -165,6 +184,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-medium",
@@ -180,6 +201,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-large-v3-turbo",
@@ -195,6 +218,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-large-v3-turbo-q5",
@@ -210,6 +235,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-large-v3",
@@ -225,6 +252,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "whisper-distil-large-v3",
@@ -240,6 +269,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
 
         // --- Multi-Model ONNX ASR: Moonshine & NVIDIA Parakeet ---
@@ -275,6 +306,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 },
             ],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "moonshine-base",
@@ -308,6 +341,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 },
             ],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
         ModelSpec {
             id: "parakeet-tdt-0.6b-v2",
@@ -333,6 +368,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 },
             ],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
 
         // --- Speaker Diarization (Pyannote 3.0 + WeSpeaker ResNet34-LM) ---
@@ -356,6 +393,27 @@ pub fn catalog() -> Vec<ModelSpec> {
                 },
             ],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
+        },
+
+        // --- FFmpeg (Gyan.dev essentials build, pinned by SHA-256) ---
+        ModelSpec {
+            id: FFMPEG_ID,
+            name: "FFmpeg 9.1",
+            category: ModelCategory::MediaTools,
+            backend: None,
+            size_mb: 114,
+            description: "Reads the audio from video files (MKV, MP4, MOV, AVI, WebM) and lists every audio track. Needed for AC3, E-AC3, DTS and Opus audio.",
+            languages: "Any",
+            speed_hint: "One-time download",
+            files: &[ModelFileSpec {
+                relative_path: "tools/ffmpeg-9.1-essentials_build.zip",
+                url: "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+            }],
+            archive_extract_dir: Some("tools/ffmpeg"),
+            archive_sha256: Some("b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"),
+            archive_files: &["ffmpeg.exe", "ffprobe.exe", "LICENSE"],
         },
 
         // --- Silero VAD v5 ---
@@ -373,6 +431,8 @@ pub fn catalog() -> Vec<ModelSpec> {
                 url: "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx",
             }],
             archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
         },
     ]
 }
@@ -385,6 +445,9 @@ pub fn find_spec(id: &str) -> Option<ModelSpec> {
 pub fn is_model_installed(spec: &ModelSpec) -> bool {
     if spec.id == "diarize-pyannote-wespeaker" {
         return resolve_diarization_models().is_some();
+    }
+    if spec.id == FFMPEG_ID {
+        return managed_ffmpeg().is_some();
     }
     let root = models_dir();
     spec.files.iter().all(|f| {
@@ -431,6 +494,12 @@ pub fn delete_model(spec: &ModelSpec) -> anyhow::Result<()> {
         let p = root.join(f.relative_path);
         if p.exists() {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Some(dir) = spec.archive_extract_dir {
+        let p = root.join(dir);
+        if p.exists() {
+            std::fs::remove_dir_all(&p)?;
         }
     }
     Ok(())

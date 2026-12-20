@@ -378,14 +378,36 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                 // 4. FFmpeg Media Bridge
                 section_card(ui, "Media Decoder", |ui| {
                     ui.horizontal(|ui| {
-                        let detected = find_ffmpeg(&settings.ffmpeg_override);
+                        // Detection spawns `where.exe`; cache it so the UI thread doesn't do so every frame.
+                        let cache_id = egui::Id::new("ffmpeg_detection");
+                        let cached = ui.data(|d| d.get_temp::<(String, Option<std::path::PathBuf>)>(cache_id));
+                        // Re-check when the override changes or FFmpeg is installed from Models.
+                        let cache_key = format!(
+                            "{}|{}",
+                            settings.ffmpeg_override,
+                            crate::models::managed_ffmpeg().is_some()
+                        );
+                        let detected = match cached {
+                            Some((key, path)) if key == cache_key => path,
+                            _ => {
+                                let path = find_ffmpeg(&settings.ffmpeg_override);
+                                ui.data_mut(|d| d.insert_temp(cache_id, (cache_key, path.clone())));
+                                path
+                            }
+                        };
                         if let Some(ref p) = detected {
                             status_badge(ui, "FFmpeg Detected", GREEN, GREEN_BG);
-                            ui.label(muted(p.to_string_lossy().to_string()));
+                            let full = p.to_string_lossy().to_string();
+                            let shown = if crate::models::managed_ffmpeg().as_ref() == Some(p) {
+                                "Downloaded from the Models tab".to_string()
+                            } else {
+                                full.clone()
+                            };
+                            ui.label(muted(shown)).on_hover_text(full);
                         } else {
-                            status_badge(ui, "Pure-Rust Decoder Only", YELLOW, YELLOW_BG);
+                            status_badge(ui, "Built-in Decoder Only", YELLOW, YELLOW_BG);
                             ui.label(muted(
-                                "WAV, MP3, FLAC, OGG, M4A work natively. Point to ffmpeg.exe for multi-track OBS MKV recordings.",
+                                "WAV, MP3, FLAC, OGG and M4A work as is. Download FFmpeg from the Models tab for video files and multi-track recordings.",
                             ));
                         }
                     });

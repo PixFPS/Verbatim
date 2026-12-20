@@ -2,28 +2,56 @@
 
 Transcribe a recording, label the speakers, and export a transcript or subtitles. Verbatim is an open-source Windows x64 desktop app built with Rust and egui.
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.0/Verbatim-Setup-0.1.0-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.1/Verbatim-Setup-0.1.1-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.0) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.1) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+
+![Review: transcript lines with named speakers](docs/screenshots/review.png)
 
 **Local transcription is the default.** Choose a model once, then use it with local files offline. You only need an API key if you choose a provider that requires one.
 
 ## Get started
 
 1. Run the Windows installer and open **Verbatim** from the Start menu.
-2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack.
-3. Drop a recording into **Add Audio** or record from your microphone or desktop audio. Choose the language, track, and whether to separate speakers.
+2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack. For video files, also download FFmpeg.
+3. Drop a recording or video into **Add Audio**, or record from your microphone or desktop audio. Choose the language, audio track, and whether to separate speakers.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
 
-The installer contains no model weights. The Windows build uses Vulkan and needs the Vulkan loader, DirectML and the Microsoft Visual C++ x64 runtime. A current graphics driver is recommended. Some video formats and multitrack files require FFmpeg and FFprobe. Some URL imports use yt-dlp.
+The installer contains no model weights. The Windows build uses Vulkan and needs the Vulkan loader, DirectML and the Microsoft Visual C++ x64 runtime. A current graphics driver is recommended. Some URL imports use yt-dlp.
+
+## Video and multiple audio tracks
+
+Verbatim transcribes the audio from video files, including MKV, MP4, MOV, AVI and WebM. WAV, MP3, FLAC, OGG and M4A work as is. Most video files need FFmpeg. Download it once from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe` and `ffprobe.exe`. You can also point **Settings** to your own copy.
+
+If a file has more than one audio track, you choose which one to transcribe. For a recording with call audio and your microphone on separate tracks, such as one from OBS, Verbatim transcribes both and labels your lines with your name. Files with tracks in different languages default to the track the file marks as default, so two languages are never merged.
+
+![New Transcription dialog choosing the English track of a dual-language video](docs/screenshots/import-video.png)
+
+## Screenshots
+
+Transcription finds the voices, and you name them once in **Review**. Every line and export then uses those names.
+
+| Before naming | After naming |
+| --- | --- |
+| ![Review with generic voice labels](docs/screenshots/review-unnamed.png) | ![Review with speakers named Asuka, Shinji and Rei](docs/screenshots/review.png) |
+
+| Export | Models |
+| --- | --- |
+| ![Export formats and preview](docs/screenshots/export.png) | ![Model downloads](docs/screenshots/models.png) |
+
+| Add Audio | Settings |
+| --- | --- |
+| ![Add Audio](docs/screenshots/add-audio.png) | ![Settings](docs/screenshots/settings.png) |
+
+<sub>The sample project shows dialogue from Neon Genesis Evangelion, Episode 11, using the ADV Platinum DVD subtitle script. Only Asuka, Shinji and Rei's lines are included, and the timestamps are approximate.</sub>
 
 ## What happens to your audio?
 
 | Action | Behavior | Source |
 | --- | --- | --- |
 | Transcribe a local file | Whisper.cpp, Moonshine and Parakeet process samples locally. Speaker separation and voice activity detection also run locally. | [Engine selection](src/engines/mod.rs), [speaker separation](src/diarize/mod.rs), [voice detection](src/audio/vad.rs) |
-| Download a model | The app requests the selected model files from Hugging Face or GitHub over HTTPS. Downloads are separate from the app. | [Model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
+| Download a model or FFmpeg | The app requests the selected files from Hugging Face or GitHub over HTTPS. FFmpeg must match a pinned SHA-256 hash before it's unpacked. Downloads are separate from the app. | [Model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
 | Choose the API backend | Audio chunks, the prompt and transcription options go to the active endpoint. This also applies to live preview and watched folders when the API backend is selected. | [Request construction](src/engines/cloud_api.rs), [job processing](src/worker/mod.rs) |
 | Import a URL | The app contacts the supplied URL or invokes yt-dlp. Downloaded files can remain in the temporary folder. | [URL import](src/ui/mod.rs) |
 | Save or export | Project data stays on disk. Exports can contain names, timestamps and transcript text. | [Storage](src/storage/mod.rs), [project files](src/project/mod.rs), [exports](src/project/export.rs) |
@@ -37,7 +65,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.1.0-x64.exe'
+$file = 'Verbatim-Setup-0.1.1-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -47,7 +75,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.0-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.0
+gh attestation verify .\Verbatim-Setup-0.1.1-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.1
 ```
 
 ## Build from source
@@ -72,4 +100,4 @@ For a distributable build, use a clean Git checkout and Inno Setup 6. The [packa
 
 ## License
 
-Verbatim's original code is available under [Zero-Clause BSD (0BSD)](LICENSE). You can use, change, share, and sell it without attribution. [Bundled fonts](assets/fonts/OFL.txt) and [third-party components](THIRD-PARTY-NOTICES) have their own terms. Downloaded models are governed by their publishers' licenses.
+Verbatim's original code is available under [Zero-Clause BSD (0BSD)](LICENSE). You can use, change, share, and sell it without attribution. [Bundled fonts](assets/fonts/OFL.txt) and [third-party components](THIRD-PARTY-NOTICES) have their own terms. Downloaded models and FFmpeg are governed by their publishers' licenses.

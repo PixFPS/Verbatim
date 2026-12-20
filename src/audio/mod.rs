@@ -31,6 +31,52 @@ pub struct AudioTrackInfo {
     pub codec: String,
     pub channels: u32,
     pub bitrate_kbps: u32,
+    /// ISO 639 language tag from the container, if any (e.g. "jpn", "eng").
+    #[serde(default)]
+    pub language: String,
+    /// Whether the container marks this as the default audio track.
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// Picks the main and optional mic track for a new job.
+/// Tracks tagged with different languages are alternate dubs, not a call/mic split,
+/// so only untagged multi-track files (e.g. OBS recordings) get the mic split default.
+pub fn default_track_selection(tracks: &[AudioTrackInfo]) -> (usize, Option<usize>) {
+    let mut languages: Vec<&str> = tracks
+        .iter()
+        .map(|t| t.language.trim())
+        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und"))
+        .collect();
+    languages.sort_unstable();
+    languages.dedup();
+    if tracks.len() >= 2 && languages.len() < 2 {
+        return (tracks[1].index, Some(tracks[0].index));
+    }
+    let main = tracks
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| tracks.first())
+        .map(|t| t.index)
+        .unwrap_or(0);
+    (main, None)
+}
+
+#[test]
+fn alternate_language_tracks_are_not_split_into_mic_and_call() {
+    let track = |index: usize, language: &str, is_default: bool| AudioTrackInfo {
+        index,
+        title: String::new(),
+        codec: "aac".into(),
+        channels: 2,
+        bitrate_kbps: 0,
+        language: language.into(),
+        is_default,
+    };
+    assert_eq!(default_track_selection(&[track(0, "jpn", false), track(1, "eng", true)]), (1, None));
+    assert_eq!(default_track_selection(&[track(0, "jpn", false), track(1, "eng", false)]), (0, None));
+    assert_eq!(default_track_selection(&[track(0, "", false), track(1, "", false)]), (1, Some(0)));
+    assert_eq!(default_track_selection(&[track(0, "und", true)]), (0, None));
 }
 
 impl AudioTrackInfo {
@@ -38,6 +84,10 @@ impl AudioTrackInfo {
         let mut parts = vec![format!("Track {}", self.index + 1)];
         if !self.title.trim().is_empty() {
             parts.push(self.title.trim().to_string());
+        }
+        let lang = self.language.trim();
+        if !lang.is_empty() && !lang.eq_ignore_ascii_case("und") {
+            parts.push(lang.to_uppercase());
         }
         if !self.codec.is_empty() {
             parts.push(self.codec.to_uppercase());
@@ -55,6 +105,9 @@ pub fn find_ffmpeg(override_path: &str) -> Option<PathBuf> {
         if p.exists() {
             return Some(p);
         }
+    }
+    if let Some(p) = crate::models::managed_ffmpeg() {
+        return Some(p);
     }
     let mut where_cmd = Command::new("where");
     where_cmd.arg("ffmpeg.exe");
@@ -113,7 +166,7 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
             "-select_streams",
             "a",
             "-show_entries",
-            "stream=codec_name,channels,bit_rate:stream_tags=title",
+            "stream=codec_name,channels,bit_rate:stream_tags=title,language:stream_disposition=default",
             "-of",
             "json",
         ])
@@ -149,12 +202,25 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
                                 })
                                 .unwrap_or(0)
                                 / 1000;
+                            let language = s
+                                .get("tags")
+                                .and_then(|t| t.get("language"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let is_default = s
+                                .get("disposition")
+                                .and_then(|d| d.get("default"))
+                                .and_then(|v| v.as_u64())
+                                == Some(1);
                             tracks.push(AudioTrackInfo {
                                 index: idx,
                                 title,
                                 codec,
                                 channels,
                                 bitrate_kbps: bitrate as u32,
+                                language,
+                                is_default,
                             });
                         }
                         if !tracks.is_empty() {
@@ -163,6 +229,13 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
                     }
                 }
             }
+        }
+    }
+
+    // Without FFprobe, list the tracks the built-in decoder can read.
+    if let Ok(tracks) = probe_tracks_via_symphonia(path) {
+        if !tracks.is_empty() {
+            return tracks;
         }
     }
 
@@ -176,7 +249,45 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
             .to_string(),
         channels: 2,
         bitrate_kbps: 0,
+        language: String::new(),
+        is_default: true,
     }]
+}
+
+/// Lists audio tracks in the same order `decode_via_symphonia` indexes them.
+fn probe_tracks_via_symphonia(path: &Path) -> Result<Vec<AudioTrackInfo>> {
+    let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    )?;
+    let codecs = symphonia::default::get_codecs();
+    Ok(probed
+        .format
+        .tracks()
+        .iter()
+        .filter(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .filter(|t| t.codec_params.sample_rate.is_some())
+        .enumerate()
+        .map(|(index, t)| AudioTrackInfo {
+            index,
+            title: String::new(),
+            codec: codecs
+                .get_codec(t.codec_params.codec)
+                .map(|d| d.short_name.to_string())
+                .unwrap_or_default(),
+            channels: t.codec_params.channels.map(|c| c.count() as u32).unwrap_or(2),
+            bitrate_kbps: 0,
+            language: t.language.clone().unwrap_or_default(),
+            is_default: index == 0,
+        })
+        .collect())
 }
 
 /// Decodes any audio or video file's chosen audio track into 16 kHz mono f32 samples.
@@ -218,7 +329,7 @@ pub fn decode_audio_to_16k_mono(
             } else {
                 symphonia_err.with_context(|| {
                     format!(
-                        "Could not decode {} purely in Rust and FFmpeg was not found",
+                        "Verbatim can't read the audio in {} without FFmpeg. Download FFmpeg from the Models tab, then try again.",
                         path.display()
                     )
                 })

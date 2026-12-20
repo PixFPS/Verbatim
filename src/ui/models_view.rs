@@ -78,7 +78,7 @@ pub fn show_models_view(
 
     ui.add_space(4.0);
     ui.label(muted(
-        "Whisper models accelerate on Vulkan GPU; Moonshine, Parakeet, Diarization, and Silero VAD run locally via ONNX Runtime.",
+        "Whisper models accelerate on Vulkan GPU; Moonshine, Parakeet, Diarization, and Silero VAD run locally via ONNX Runtime. FFmpeg adds audio from video files.",
     ));
     ui.add_space(14.0);
 
@@ -87,6 +87,7 @@ pub fn show_models_view(
         (ModelCategory::OnnxAsr, "ONNX ASR · English"),
         (ModelCategory::Diarization, "Speaker Identification"),
         (ModelCategory::Vad, "Voice Activity Detection"),
+        (ModelCategory::MediaTools, "Video Support"),
     ];
 
     ScrollArea::vertical()

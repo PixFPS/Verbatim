@@ -1,4 +1,4 @@
-use crate::audio::{probe_audio_tracks, AudioTrackInfo};
+use crate::audio::{default_track_selection, find_ffmpeg, probe_audio_tracks, AudioTrackInfo};
 use crate::engines::{language_label, LANGUAGES};
 use crate::models::{catalog, list_custom_ggml_models, AsrBackend};
 use crate::project::export::{export_project, ExportFormat, ExportOptions};
@@ -26,7 +26,11 @@ pub struct NewTranscriptionDialog {
     pub speaker_count: usize,
     pub use_vad: bool,
     pub initial_prompt: String,
+    /// A video file was chosen and FFmpeg isn't available.
+    pub ffmpeg_missing_for_video: bool,
 }
+
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "ts", "m2ts", "mts"];
 
 impl NewTranscriptionDialog {
     pub fn open_for_files(files: Vec<PathBuf>, settings: &AppSettings) -> Self {
@@ -46,15 +50,19 @@ impl NewTranscriptionDialog {
                 codec: String::new(),
                 channels: 2,
                 bitrate_kbps: 0,
+                language: String::new(),
+                is_default: true,
             }]
         };
 
-        // VoiceDesk smart default: if an OBS recording has 2+ tracks, pre-select Track 2 as Call and Track 1 as Mic!
-        let (audio_track, mic_track) = if tracks.len() >= 2 {
-            (1, Some(0))
-        } else {
-            (0, None)
-        };
+        let (audio_track, mic_track) = default_track_selection(&tracks);
+
+        let has_video = files.iter().any(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        });
+        let ffmpeg_missing_for_video = has_video && find_ffmpeg(&settings.ffmpeg_override).is_none();
 
         Self {
             open: true,
@@ -72,6 +80,7 @@ impl NewTranscriptionDialog {
             speaker_count: 0,
             use_vad: settings.use_vad_by_default,
             initial_prompt: settings.default_initial_prompt.clone(),
+            ffmpeg_missing_for_video,
         }
     }
 
@@ -96,6 +105,8 @@ impl NewTranscriptionDialog {
         }
 
         Window::new("New Transcription")
+            // Above the dimmed backdrop, which shares the Middle layer order.
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -121,6 +132,15 @@ impl NewTranscriptionDialog {
                     format!("{} files queued for batch transcription", self.files.len())
                 };
                 ui.label(muted(file_summary));
+                if self.ffmpeg_missing_for_video {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(
+                            "Many video files need FFmpeg to read their audio. If this one fails, download FFmpeg from the Models tab and try again.",
+                        )
+                        .color(crate::theme::YELLOW),
+                    );
+                }
                 ui.add_space(12.0);
 
                 egui::Grid::new("new_job_grid")
