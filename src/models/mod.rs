@@ -1,0 +1,459 @@
+pub mod download;
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static ORT_ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
+
+pub fn ort_env() -> anyhow::Result<&'static ort::environment::Environment> {
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    let env = ort::init()
+        .with_name("verbatim")
+        .with_telemetry(false)
+        .build()
+        .map_err(|e| anyhow::anyhow!("Failed to initialize ONNX Runtime: {e}"))?;
+    let _ = ORT_ENV.set(env);
+    Ok(ORT_ENV.get().unwrap())
+}
+
+pub fn create_ort_session(path: &Path, threads: usize) -> anyhow::Result<ort::session::Session> {
+    let env = ort_env()?;
+    ort::session::Session::builder(env)
+        .map_err(|e| anyhow::anyhow!("ONNX session builder error: {e}"))?
+        .with_intra_threads(threads.clamp(1, 16))
+        .map_err(|e| anyhow::anyhow!("ONNX thread configuration error: {e}"))?
+        .commit_from_file(path)
+        .map_err(|e| anyhow::anyhow!("Failed to load ONNX model {}: {e}", path.display()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelCategory {
+    WhisperGgml,
+    OnnxAsr,
+    Diarization,
+    Vad,
+}
+
+impl ModelCategory {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ModelCategory::WhisperGgml => "Whisper (GGML · GPU/CPU)",
+            ModelCategory::OnnxAsr => "ONNX ASR (Moonshine / Parakeet)",
+            ModelCategory::Diarization => "Speaker Identification",
+            ModelCategory::Vad => "Voice Activity Detection",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AsrBackend {
+    WhisperCpp,
+    MoonshineOnnx,
+    ParakeetOnnx,
+    OpenAiApi,
+}
+
+impl AsrBackend {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AsrBackend::WhisperCpp => "Whisper.cpp (Local GPU/CPU)",
+            AsrBackend::MoonshineOnnx => "Moonshine (Local ONNX)",
+            AsrBackend::ParakeetOnnx => "NVIDIA Parakeet TDT (Local ONNX)",
+            AsrBackend::OpenAiApi => "OpenAI / Groq / Custom API",
+        }
+    }
+
+    pub const ALL: &'static [AsrBackend] = &[
+        AsrBackend::WhisperCpp,
+        AsrBackend::MoonshineOnnx,
+        AsrBackend::ParakeetOnnx,
+        AsrBackend::OpenAiApi,
+    ];
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelFileSpec {
+    pub relative_path: &'static str,
+    pub url: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: ModelCategory,
+    pub backend: Option<AsrBackend>,
+    pub size_mb: u64,
+    pub description: &'static str,
+    pub languages: &'static str,
+    pub speed_hint: &'static str,
+    pub files: &'static [ModelFileSpec],
+    pub archive_extract_dir: Option<&'static str>,
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Some(proj) = ProjectDirs::from("io", "verbatim", "Verbatim") {
+        let dir = proj.data_local_dir().to_path_buf();
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    let fallback = PathBuf::from(".verbatim_data");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+pub fn models_dir() -> PathBuf {
+    let dir = app_data_dir().join("models");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn projects_dir() -> PathBuf {
+    let dir = app_data_dir().join("projects");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn catalog() -> Vec<ModelSpec> {
+    vec![
+        // --- Whisper GGML Models (HuggingFace ggerganov/whisper.cpp) ---
+        ModelSpec {
+            id: "whisper-tiny",
+            name: "Whisper Tiny",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 75,
+            description: "Fastest multilingual Whisper model. Ideal for instant live dictation and quick drafts.",
+            languages: "99 Languages",
+            speed_hint: "Ultra Fast",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-tiny.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-base",
+            name: "Whisper Base",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 142,
+            description: "Lightweight multilingual model with solid accuracy for live recording and short clips.",
+            languages: "99 Languages",
+            speed_hint: "Very Fast",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-base.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-small",
+            name: "Whisper Small",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 466,
+            description: "Balanced accuracy and speed for everyday calls, lectures, and podcasts.",
+            languages: "99 Languages",
+            speed_hint: "Fast",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-small.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-medium",
+            name: "Whisper Medium",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 1530,
+            description: "High accuracy multilingual transcription and English translation.",
+            languages: "99 Languages",
+            speed_hint: "Balanced",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-medium.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-large-v3-turbo",
+            name: "Whisper Large v3 Turbo",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 1620,
+            description: "Recommended default. Near Large-v3 accuracy at up to 6x the speed on Vulkan GPU.",
+            languages: "99 Languages",
+            speed_hint: "Fast · Best Overall",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-large-v3-turbo.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-large-v3-turbo-q5",
+            name: "Whisper Large v3 Turbo (Q5_0)",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 574,
+            description: "Quantized Large-v3 Turbo with minimal quality loss and low VRAM footprint.",
+            languages: "99 Languages",
+            speed_hint: "Very Fast · Compact",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-large-v3-turbo-q5_0.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-large-v3",
+            name: "Whisper Large v3",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 3095,
+            description: "Maximum-accuracy full Whisper v3 model for noisy VODs, accents, and translations.",
+            languages: "99 Languages",
+            speed_hint: "Maximum Accuracy",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-large-v3.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
+            }],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "whisper-distil-large-v3",
+            name: "Distil-Whisper Large v3",
+            category: ModelCategory::WhisperGgml,
+            backend: Some(AsrBackend::WhisperCpp),
+            size_mb: 1520,
+            description: "English-distilled Whisper Large v3 with reduced hallucinations on long recordings.",
+            languages: "English",
+            speed_hint: "Fast · English",
+            files: &[ModelFileSpec {
+                relative_path: "whisper/ggml-distil-large-v3.bin",
+                url: "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin",
+            }],
+            archive_extract_dir: None,
+        },
+
+        // --- Multi-Model ONNX ASR: Moonshine & NVIDIA Parakeet ---
+        ModelSpec {
+            id: "moonshine-tiny",
+            name: "Moonshine Tiny (INT8 ONNX)",
+            category: ModelCategory::OnnxAsr,
+            backend: Some(AsrBackend::MoonshineOnnx),
+            size_mb: 55,
+            description: "Ultra-low-latency variable-length English ASR designed for real-time live speech.",
+            languages: "English",
+            speed_hint: "5x Faster Than Whisper",
+            files: &[
+                ModelFileSpec {
+                    relative_path: "moonshine-tiny/preprocess.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/preprocess.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-tiny/encode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/encode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-tiny/uncached_decode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/uncached_decode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-tiny/cached_decode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/cached_decode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-tiny/tokens.txt",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/tokens.txt",
+                },
+            ],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "moonshine-base",
+            name: "Moonshine Base (INT8 ONNX)",
+            category: ModelCategory::OnnxAsr,
+            backend: Some(AsrBackend::MoonshineOnnx),
+            size_mb: 112,
+            description: "Higher accuracy Moonshine INT8 ONNX model with variable-length windowing.",
+            languages: "English",
+            speed_hint: "Very Fast",
+            files: &[
+                ModelFileSpec {
+                    relative_path: "moonshine-base/preprocess.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/preprocess.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-base/encode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/encode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-base/uncached_decode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/uncached_decode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-base/cached_decode.int8.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/cached_decode.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "moonshine-base/tokens.txt",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/tokens.txt",
+                },
+            ],
+            archive_extract_dir: None,
+        },
+        ModelSpec {
+            id: "parakeet-tdt-0.6b-v2",
+            name: "NVIDIA Parakeet TDT 0.6B v2 (INT8 ONNX)",
+            category: ModelCategory::OnnxAsr,
+            backend: Some(AsrBackend::ParakeetOnnx),
+            size_mb: 660,
+            description: "State-of-the-art English FastConformer-TDT ASR with punctuation and word timestamps.",
+            languages: "English",
+            speed_hint: "Blazing Fast · SOTA English",
+            files: &[
+                ModelFileSpec {
+                    relative_path: "parakeet-tdt-0.6b-v2/encoder-model.int8.onnx",
+                    url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/main/encoder-model.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "parakeet-tdt-0.6b-v2/decoder_joint-model.int8.onnx",
+                    url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/main/decoder_joint-model.int8.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "parakeet-tdt-0.6b-v2/vocab.txt",
+                    url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/main/vocab.txt",
+                },
+            ],
+            archive_extract_dir: None,
+        },
+
+        // --- Speaker Diarization (Pyannote 3.0 + WeSpeaker ResNet34-LM) ---
+        ModelSpec {
+            id: "diarize-pyannote-wespeaker",
+            name: "Speaker Diarization Pack (Pyannote 3.0 + WeSpeaker)",
+            category: ModelCategory::Diarization,
+            backend: None,
+            size_mb: 32,
+            description: "Separates voices in multi-speaker recordings with overlap detection and Review flags.",
+            languages: "Language Agnostic",
+            speed_hint: "Local ONNX models",
+            files: &[
+                ModelFileSpec {
+                    relative_path: "diarize/pyannote-seg-3.0.onnx",
+                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "diarize/wespeaker-resnet34.onnx",
+                    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+                },
+            ],
+            archive_extract_dir: None,
+        },
+
+        // --- Silero VAD v5 ---
+        ModelSpec {
+            id: "silero-vad-v5",
+            name: "Silero VAD v5",
+            category: ModelCategory::Vad,
+            backend: None,
+            size_mb: 2,
+            description: "Neural Voice Activity Detection to trim silence and prevent Whisper hallucinations.",
+            languages: "Language Agnostic",
+            speed_hint: "Tiny · Instant",
+            files: &[ModelFileSpec {
+                relative_path: "vad/silero_vad.onnx",
+                url: "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx",
+            }],
+            archive_extract_dir: None,
+        },
+    ]
+}
+
+pub fn find_spec(id: &str) -> Option<ModelSpec> {
+    catalog().into_iter().find(|m| m.id == id)
+}
+
+/// Check only the application model folder.
+pub fn is_model_installed(spec: &ModelSpec) -> bool {
+    if spec.id == "diarize-pyannote-wespeaker" {
+        return resolve_diarization_models().is_some();
+    }
+    let root = models_dir();
+    spec.files.iter().all(|f| {
+        let p = root.join(f.relative_path);
+        p.exists() && p.metadata().map(|m| m.len() > 1024).unwrap_or(false)
+    })
+}
+
+pub fn model_primary_path(spec: &ModelSpec) -> PathBuf {
+    models_dir().join(spec.files[0].relative_path)
+}
+
+pub fn model_dir_for(spec: &ModelSpec) -> PathBuf {
+    model_primary_path(spec)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(models_dir)
+}
+
+/// Use only explicitly installed speaker models.
+pub fn resolve_diarization_models() -> Option<(PathBuf, PathBuf)> {
+    let root = models_dir();
+    let own_seg = root.join("diarize/pyannote-seg-3.0.onnx");
+    let own_emb = root.join("diarize/wespeaker-resnet34.onnx");
+    if own_seg.exists() && own_emb.exists() {
+        return Some((own_seg, own_emb));
+    }
+
+    None
+}
+
+pub fn resolve_silero_vad() -> Option<PathBuf> {
+    let p = models_dir().join("vad/silero_vad.onnx");
+    if p.exists() && p.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+pub fn delete_model(spec: &ModelSpec) -> anyhow::Result<()> {
+    let root = models_dir();
+    for f in spec.files {
+        let p = root.join(f.relative_path);
+        if p.exists() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    Ok(())
+}
+
+/// Scans for any user-imported custom `.bin` GGML models in `models/custom/`.
+pub fn list_custom_ggml_models() -> Vec<(String, PathBuf)> {
+    let dir = models_dir().join("custom");
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("bin") || e.eq_ignore_ascii_case("gguf"))
+                .unwrap_or(false)
+            {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    out.push((stem.to_string(), path));
+                }
+            }
+        }
+    }
+    out
+}

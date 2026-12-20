@@ -1,0 +1,63 @@
+[package]
+name = "verbatim"
+version = "0.1.0"
+edition = "2021"
+license = "0BSD"
+description = "A Windows desktop app for audio transcription, speaker labeling and subtitle export"
+
+[features]
+default = ["vulkan"]
+vulkan = ["whisper-rs/vulkan"]
+
+[dependencies]
+# Native GPU-accelerated GUI
+eframe = { version = "0.31", default-features = true }
+egui = "0.31"
+egui_extras = "0.31"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Local ASR: whisper.cpp (Vulkan GPU + CPU)
+whisper-rs = { version = "0.16" }
+
+# Local ONNX Runtime for Speaker Diarization (Pyannote + WeSpeaker), Silero VAD, and ONNX ASR (Parakeet/Moonshine)
+ort = { version = "2.0.0-rc.9", features = ["download-binaries"] }
+ndarray = "0.17"
+rustfft = "6.2"
+
+# Pure-Rust Audio Decoding, Resampling, Playback & Live Recording
+symphonia = { version = "0.5", features = ["all"] }
+hound = "3.5"
+cpal = "0.15"
+rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+
+# Persistence & Storage (SQLite WAL)
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Networking (Model downloads + OpenAI/Groq/Custom Cloud APIs)
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
+
+# Archives & Exports (pure-Rust DOCX)
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+flate2 = "1.0"
+
+# OS Integration: File Dialogs, Folder Watch, Clipboard, Directories
+rfd = "0.15"
+notify = "7.0"
+arboard = "3.4"
+directories = "5.0"
+
+# Concurrency, Utilities & Logging
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
