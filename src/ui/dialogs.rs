@@ -335,6 +335,10 @@ impl VoiceCountDialog {
                 } else {
                     "Count everyone who speaks, including the mic. Use 0 for automatic detection."
                 }));
+                ui.add_space(6.0);
+                ui.label(muted(
+                    "Every line is rebuilt from the original transcript. Text edits, speaker fixes, merges and review marks are replaced. Set the count before reviewing.",
+                ));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.label(semibold(if self.per_track { "Voices per track (0 = Auto)" } else { "Total Speakers (0 = Auto)" }));

@@ -699,7 +699,7 @@ impl WorkbenchState {
                 }
                 if ui
                     .add(secondary_button("Change Count").min_size(Vec2::new(0.0, 28.0)))
-                    .on_hover_text("Separate speakers again with a different number of voices. Text and names are kept.")
+                    .on_hover_text("Separate speakers again with a different number of voices. Rebuilds every line from the original transcript, replacing your edits.")
                     .clicked()
                 {
                     out_action = Some(WorkbenchAction::OpenVoiceCount);
