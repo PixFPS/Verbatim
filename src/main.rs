@@ -15,6 +15,27 @@ use eframe::egui;
 use std::io::Write;
 use ui::VerbatimApp;
 
+fn window_icon() -> egui::IconData {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../assets/verbatim.ico"),
+        image::ImageFormat::Ico,
+    )
+    .expect("bundled Verbatim icon must be valid")
+    .into_rgba8();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+
+#[test]
+fn window_icon_decodes() {
+    let icon = window_icon();
+    assert!(icon.width >= 32 && icon.width == icon.height);
+    assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+}
+
 fn main() -> eframe::Result<()> {
     // Log panics cleanly to disk instead of dying silently
     let log_dir = models::app_data_dir().join("logs");
@@ -41,6 +62,7 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(window_icon())
             .with_title("Verbatim · Audio Transcription & Speaker Workbench")
             .with_inner_size([1380.0, 840.0])
             .with_min_inner_size([960.0, 620.0])

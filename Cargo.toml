@@ -14,7 +14,7 @@ vulkan = ["whisper-rs/vulkan"]
 eframe = { version = "0.31", default-features = true }
 egui = "0.31"
 egui_extras = "0.31"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # Local ASR: whisper.cpp (Vulkan GPU + CPU)
 whisper-rs = { version = "0.16" }
