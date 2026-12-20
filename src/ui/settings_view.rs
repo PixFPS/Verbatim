@@ -181,6 +181,18 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                                 }
                             });
                             ui.end_row();
+
+                            ui.label(semibold("Updates"));
+                            if ui
+                                .checkbox(
+                                    &mut settings.check_for_updates,
+                                    "Check GitHub for a new version when Verbatim starts",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.end_row();
                         });
                 });
 

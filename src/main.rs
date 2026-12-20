@@ -9,6 +9,7 @@ mod project;
 mod storage;
 mod theme;
 mod ui;
+mod update;
 mod worker;
 
 use eframe::egui;

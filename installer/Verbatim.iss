@@ -1,6 +1,6 @@
 ; Verbatim Windows Installer Script (Inno Setup 6)
 #define MyAppName "Verbatim"
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #define MyAppPublisher "Verbatim"
 #define MyAppExeName "Verbatim.exe"
 
@@ -16,6 +16,9 @@ OutputDir=..\dist
 OutputBaseFilename=Verbatim-Setup-{#MyAppVersion}-x64
 SetupIconFile=..\assets\verbatim.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
+; Installed apps list shows "Verbatim"; the version has its own column.
+UninstallDisplayName={#MyAppName}
+AppPublisherURL=https://github.com/PixFPS/Verbatim
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -28,6 +31,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; Opt-out. Verbatim reads this choice once on its next start; Settings can change it later.
+Name: "updatecheck"; Description: "Check GitHub for a new version when Verbatim starts"; GroupDescription: "Updates:"
 
 ; Keep the payload explicit. Never include a directory or wildcard.
 [Files]
@@ -47,6 +52,8 @@ Root: HKA; Subkey: "Software\Classes\.verbatim.json"; ValueType: string; ValueNa
 Root: HKA; Subkey: "Software\Classes\VerbatimProject"; ValueType: string; ValueName: ""; ValueData: "Verbatim Transcription Project"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\VerbatimProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\verbatim.ico,0"
 Root: HKA; Subkey: "Software\Classes\VerbatimProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Verbatim"; ValueType: dword; ValueName: "InstallerCheckForUpdates"; ValueData: 1; Tasks: updatecheck; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Verbatim"; ValueType: dword; ValueName: "InstallerCheckForUpdates"; ValueData: 0; Tasks: not updatecheck; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

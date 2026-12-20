@@ -353,3 +353,68 @@ fn source_names_are_plain_filenames() {
         assert!(!valid_source_name(name));
     }
 }
+
+/// What deleting a project removes: the project's own folder when Verbatim created it
+/// inside `projects_root`, otherwise only the project file, so audio a user keeps next
+/// to their own project files is never touched.
+pub fn deletion_target(project_file: &Path, projects_root: &Path) -> Result<PathBuf> {
+    let file = std::path::absolute(project_file)?;
+    let folder = file.parent().context("The project file has no folder")?;
+    let root = projects_root.canonicalize()?;
+    let made_by_verbatim = folder
+        .canonicalize()
+        .ok()
+        .is_some_and(|f| f != root && f.parent() == Some(root.as_path()));
+    Ok(if made_by_verbatim { folder.to_path_buf() } else { file })
+}
+
+/// Moves a file or folder to the Recycle Bin so a mistaken delete can be undone.
+#[cfg(windows)]
+pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+    anyhow::ensure!(path.exists(), "{} no longer exists", path.display());
+    // The shell API needs a plain absolute path ending in two NULs.
+    let mut from: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
+    from.extend([0, 0]);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    anyhow::ensure!(
+        rc == 0 && op.fAnyOperationsAborted == 0 && !path.exists(),
+        "Windows couldn't move {} to the Recycle Bin (error {rc})",
+        path.display()
+    );
+    Ok(())
+}
+
+#[test]
+fn deletion_removes_only_verbatim_project_folders() {
+    let base = std::env::temp_dir().join(format!("verbatim-del-{}", std::process::id()));
+    let root = base.join("projects");
+    let own = root.join("talk");
+    let outside = base.join("elsewhere");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let own_file = own.join("talk.verbatim.json");
+    let outside_file = outside.join("mine.verbatim.json");
+    let loose_file = root.join("loose.verbatim.json");
+    for f in [&own_file, &outside_file, &loose_file] {
+        fs::write(f, "{}").unwrap();
+    }
+    assert_eq!(deletion_target(&own_file, &root).unwrap(), own);
+    assert_eq!(deletion_target(&outside_file, &root).unwrap(), outside_file);
+    assert_eq!(deletion_target(&loose_file, &root).unwrap(), loose_file);
+    let _ = fs::remove_dir_all(&base);
+}

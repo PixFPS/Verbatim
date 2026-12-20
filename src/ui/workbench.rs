@@ -74,6 +74,8 @@ pub enum WorkbenchAction {
     OpenProjectDialog,
     OpenVoiceCount,
     OpenExport,
+    CloseProject,
+    DeleteProject,
     StatusMessage(String),
 }
 
@@ -1109,6 +1111,22 @@ impl WorkbenchState {
                 status_badge(ui, &lang.to_uppercase(), MUTED, CONTROL);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let small = |b: egui::Button<'static>| b.min_size(Vec2::new(0.0, 28.0));
+                if ui
+                    .add(small(theme::danger_button("Delete")))
+                    .on_hover_text("Move this project to the Recycle Bin")
+                    .clicked()
+                {
+                    out_action = Some(WorkbenchAction::DeleteProject);
+                }
+                if ui
+                    .add(small(secondary_button("Close")))
+                    .on_hover_text("Save and close this project")
+                    .clicked()
+                {
+                    out_action = Some(WorkbenchAction::CloseProject);
+                }
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(format!("{} / {} lines", filtered.len(), total_rows))
                         .monospace()

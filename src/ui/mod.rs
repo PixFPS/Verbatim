@@ -85,6 +85,11 @@ pub struct VerbatimApp {
     reclustering: bool,
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
+
+    /// Shows the delete confirmation for the open project.
+    confirm_delete_project: bool,
+    update_rx: Option<std::sync::mpsc::Receiver<crate::update::UpdateInfo>>,
+    update_available: Option<crate::update::UpdateInfo>,
 }
 
 impl VerbatimApp {
@@ -149,6 +154,15 @@ impl VerbatimApp {
             }
         }
 
+        // Opt-out: on by default. The installer's checkbox applies once; Settings changes it later.
+        if let Some(choice) = crate::update::take_installer_choice() {
+            settings.check_for_updates = choice;
+            let _ = storage.save_settings(&settings);
+        }
+        // Skipped for screenshot runs.
+        let update_rx = (settings.check_for_updates && screenshot_path.is_none())
+            .then(|| crate::update::spawn_check(cc.egui_ctx.clone()));
+
         Self {
             tab: initial_tab,
             add_audio_mode: AddAudioMode::ImportFiles,
@@ -169,6 +183,139 @@ impl VerbatimApp {
             reclustering: false,
             screenshot_path,
             screenshot_frames: 0,
+            confirm_delete_project: false,
+            update_rx,
+            update_available: None,
+        }
+    }
+
+    fn show_delete_confirmation(&mut self, ctx: &Context) {
+        let Some(proj) = self.workbench.project.as_ref() else {
+            self.confirm_delete_project = false;
+            return;
+        };
+        let target = proj
+            .path
+            .as_ref()
+            .and_then(|p| crate::project::deletion_target(p, &crate::models::projects_dir()).ok());
+        let detail = match &target {
+            Some(t) if t.is_dir() => "Its folder, including the transcript and the audio Verbatim copied, moves to the Recycle Bin.".to_string(),
+            Some(t) => format!(
+                "{} moves to the Recycle Bin. Other files in its folder, including your audio, stay where they are.",
+                t.file_name().and_then(|n| n.to_str()).unwrap_or("The project file")
+            ),
+            None => "This project hasn't been saved to a file.".to_string(),
+        };
+        let title = proj.title.clone();
+
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("delete_backdrop")))
+            .rect_filled(ctx.screen_rect(), 0.0, Color32::from_rgba_unmultiplied(5, 6, 11, 189));
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut confirmed = false;
+        egui::Window::new("Delete Project")
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(Vec2::new(440.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x3a, 0x46)))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.label(theme::section_title(&format!("Delete “{title}”?")));
+                ui.add_space(8.0);
+                ui.label(RichText::new(detail).color(INK));
+                ui.add_space(4.0);
+                ui.label(muted("You can restore it from the Recycle Bin."));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if target.is_some()
+                        && ui
+                            .add(theme::danger_button("Delete").min_size(Vec2::new(96.0, 36.0)))
+                            .clicked()
+                    {
+                        confirmed = true;
+                    }
+                    if ui
+                        .add(theme::secondary_button("Cancel").min_size(Vec2::new(86.0, 36.0)))
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        if confirmed {
+            self.confirm_delete_project = false;
+            self.delete_open_project();
+        } else if close {
+            self.confirm_delete_project = false;
+        }
+    }
+
+    /// Saves and closes the open project. Returns false if saving failed.
+    fn close_project(&mut self) -> bool {
+        if !self.workbench.save_project() {
+            self.status_line = format!(
+                "Couldn't save the project, so it's still open: {}",
+                self.workbench.save_status
+            );
+            return false;
+        }
+        self.player.stop();
+        self.workbench = WorkbenchState::default();
+        self.settings.last_project_path = None;
+        let _ = self.storage.save_settings(&self.settings);
+        if matches!(self.tab, ActiveTab::Review | ActiveTab::Export) {
+            self.tab = ActiveTab::AddAudio;
+        }
+        true
+    }
+
+    fn delete_open_project(&mut self) {
+        let Some(project_file) = self.workbench.project.as_ref().and_then(|p| p.path.clone())
+        else {
+            self.status_line = "This project hasn't been saved, so there's nothing to delete.".into();
+            return;
+        };
+        let target = match crate::project::deletion_target(&project_file, &crate::models::projects_dir()) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status_line = format!("Couldn't delete the project: {e}");
+                return;
+            }
+        };
+        // Release the audio and the project before Windows moves their files.
+        self.player.stop();
+        self.workbench = WorkbenchState::default();
+        match crate::project::move_to_recycle_bin(&target) {
+            Ok(()) => {
+                let removed: Vec<String> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| j.project_path.as_deref().map(PathBuf::from).as_ref() == Some(&project_file))
+                    .map(|j| j.id.clone())
+                    .collect();
+                for id in &removed {
+                    let _ = self.storage.delete_job(id);
+                }
+                self.jobs.retain(|j| !removed.contains(&j.id));
+                self.settings.last_project_path = None;
+                let _ = self.storage.save_settings(&self.settings);
+                self.tab = ActiveTab::AddAudio;
+                self.status_line = "Moved the project to the Recycle Bin.".into();
+            }
+            Err(e) => {
+                // Nothing was removed, so reopen it.
+                if let Ok(proj) = Project::load(&project_file) {
+                    self.workbench.load_project(proj, &mut self.player);
+                }
+                self.status_line = format!("Couldn't delete the project: {e}");
+            }
         }
     }
 
@@ -416,6 +563,16 @@ impl VerbatimApp {
 impl eframe::App for VerbatimApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_worker_events(ctx);
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(info) => {
+                    self.update_available = Some(info);
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update_rx = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
 
         // Global shortcuts
         if !ctx.wants_keyboard_input() {
@@ -592,6 +749,43 @@ impl eframe::App for VerbatimApp {
                     });
                 });
             });
+
+        // New version banner
+        if let Some(info) = self.update_available.clone() {
+            TopBottomPanel::top("update_banner")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::ACCENT_TINT_BG)
+                        .inner_margin(Margin::symmetric(18, 8)),
+                )
+                .show(ctx, |ui| {
+                    theme::centered(ui, header_w, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Verbatim {} is available. You have {}.",
+                                    info.version,
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .color(INK),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(theme::secondary_button("Not Now")).clicked() {
+                                    self.update_available = None;
+                                }
+                                if ui
+                                    .add(theme::primary_button("Get the Update"))
+                                    .on_hover_text(&info.url)
+                                    .clicked()
+                                {
+                                    ctx.open_url(egui::OpenUrl::new_tab(&info.url));
+                                    self.update_available = None;
+                                }
+                            });
+                        });
+                    });
+                });
+        }
 
         // Bottom Status Bar (clean project breadcrumb, no legacy names or hash paths)
         TopBottomPanel::bottom("verbatim_status_bar")
@@ -790,6 +984,12 @@ impl eframe::App for VerbatimApp {
                     WorkbenchAction::OpenExport => {
                         self.tab = ActiveTab::Export;
                     }
+                    WorkbenchAction::CloseProject => {
+                        if self.close_project() {
+                            self.status_line = "Closed the project.".into();
+                        }
+                    }
+                    WorkbenchAction::DeleteProject => self.confirm_delete_project = true,
                     WorkbenchAction::StatusMessage(msg) => {
                         self.status_line = msg;
                     }
@@ -910,6 +1110,10 @@ impl eframe::App for VerbatimApp {
 
         if let Some(url) = self.url_dialog.show(ctx) {
             self.handle_url_import(url);
+        }
+
+        if self.confirm_delete_project {
+            self.show_delete_confirmation(ctx);
         }
 
         // Pixel-perfect native GPU screenshot capture when invoked with `--screenshot=PATH`

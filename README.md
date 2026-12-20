@@ -16,9 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
 </p>
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.2/Verbatim-Setup-0.1.2-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.3/Verbatim-Setup-0.1.3-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.2) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.3) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
 
 ![Review: transcript lines with named speakers](docs/screenshots/review.png)
 
@@ -68,6 +68,7 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 | --- | --- | --- |
 | Transcribe a local file | Whisper.cpp, Moonshine and Parakeet process samples locally. Speaker separation and voice activity detection also run locally. | [Engine selection](src/engines/mod.rs), [speaker separation](src/diarize/mod.rs), [voice detection](src/audio/vad.rs) |
 | Download a model or FFmpeg | The app requests the selected files from Hugging Face or GitHub over HTTPS. FFmpeg must match a pinned SHA-256 hash before it's unpacked. Downloads are separate from the app. | [Model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
+| Start the app | Unless you turn it off, the app asks GitHub's API for the latest release tag over HTTPS. The request has a `Verbatim/<version>` User-Agent and nothing else about you. A newer version shows a link to its release page; nothing is downloaded or installed. Turn this off in the installer or in **Settings → Updates**. | [Update check](src/update.rs) |
 | Choose the API backend | Audio chunks, the prompt and transcription options go to the active endpoint. This also applies to live preview and watched folders when the API backend is selected. | [Request construction](src/engines/cloud_api.rs), [job processing](src/worker/mod.rs) |
 | Import a URL | The app contacts the supplied URL or invokes yt-dlp. Downloaded files can remain in the temporary folder. | [URL import](src/ui/mod.rs) |
 | Save or export | Project data stays on disk. Exports can contain names, timestamps and transcript text. | [Storage](src/storage/mod.rs), [project files](src/project/mod.rs), [exports](src/project/export.rs) |
@@ -81,7 +82,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.1.2-x64.exe'
+$file = 'Verbatim-Setup-0.1.3-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -91,7 +92,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.2-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.2
+gh attestation verify .\Verbatim-Setup-0.1.3-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.3
 ```
 
 ## Build from source

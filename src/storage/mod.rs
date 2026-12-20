@@ -152,6 +152,13 @@ pub struct AppSettings {
     pub folder_watch: FolderWatchConfig,
     pub last_project_path: Option<String>,
     pub ffmpeg_override: String,
+    /// Ask GitHub for the latest release when Verbatim starts.
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -195,6 +202,7 @@ impl Default for AppSettings {
             folder_watch: FolderWatchConfig::default(),
             last_project_path: None,
             ffmpeg_override: String::new(),
+            check_for_updates: true,
         }
     }
 }
