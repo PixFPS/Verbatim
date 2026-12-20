@@ -1,6 +1,5 @@
 use crate::audio::find_ffmpeg;
 use crate::engines::{language_label, LANGUAGES};
-use crate::models::{catalog, AsrBackend};
 use crate::storage::{ApiProfile, AppSettings};
 use crate::theme::{
     muted, panel_frame, primary_button, secondary_button, section_title, semibold, status_badge,
@@ -29,63 +28,9 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                         .num_columns(2)
                         .spacing([18.0, 10.0])
                         .show(ui, |ui| {
-                            ui.label(semibold("Default Backend"));
-                            egui::ComboBox::from_id_salt("set_backend")
-                                .width(270.0)
-                                .selected_text(settings.default_backend.label())
-                                .show_ui(ui, |ui| {
-                                    for &b in AsrBackend::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut settings.default_backend,
-                                                b,
-                                                b.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            // Switch default model_id to first matching model
-                                            if let Some(first) = catalog()
-                                                .into_iter()
-                                                .find(|m| m.backend == Some(b))
-                                            {
-                                                settings.default_model_id = first.id.to_string();
-                                            }
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                            ui.end_row();
-
-                            if settings.default_backend != AsrBackend::OpenAiApi {
-                                ui.label(semibold("Default Local Model"));
-                                let matching: Vec<_> = catalog()
-                                    .into_iter()
-                                    .filter(|m| m.backend == Some(settings.default_backend))
-                                    .collect();
-                                let cur_name = matching
-                                    .iter()
-                                    .find(|m| m.id == settings.default_model_id)
-                                    .map(|m| m.name)
-                                    .unwrap_or(&settings.default_model_id);
-                                egui::ComboBox::from_id_salt("set_model")
-                                    .width(270.0)
-                                    .selected_text(cur_name)
-                                    .show_ui(ui, |ui| {
-                                        for m in &matching {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut settings.default_model_id,
-                                                    m.id.to_string(),
-                                                    m.name,
-                                                )
-                                                .changed()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                                ui.end_row();
-                            }
+                            changed |= super::model_picker::show(
+                                ui, &mut settings.default_backend, &mut settings.default_model_id, 270.0, true,
+                            );
 
                             ui.label(semibold("Default Language"));
                             egui::ComboBox::from_id_salt("set_lang")
@@ -126,7 +71,7 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                                 .add_sized(
                                     [360.0, 32.0],
                                     TextEdit::singleline(&mut settings.default_initial_prompt)
-                                        .hint_text("Optional glossary, names, or callouts...")
+                                        .hint_text("Optional names, terms, or acronyms...")
                                         .margin(Margin::symmetric(8, 6)),
                                 )
                                 .changed()

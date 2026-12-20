@@ -1,0 +1,267 @@
+use crate::audio::{
+    builtin_decodable_tracks, default_track_selection, probe_audio_tracks, AudioTrackInfo,
+};
+use crate::storage::{AppSettings, TrackSelection, TranscriptionJobRecord};
+use crate::theme::semibold;
+use egui::{ComboBox, Ui};
+use std::path::Path;
+
+pub struct FileTracks {
+    tracks: Vec<AudioTrackInfo>,
+    layout: String,
+    selection: TrackSelection,
+    builtin: Option<Vec<bool>>,
+}
+
+impl FileTracks {
+    pub fn probe(path: &Path, settings: &AppSettings, ffmpeg: bool) -> Self {
+        let tracks = probe_audio_tracks(path, &settings.ffmpeg_override);
+        let mut file = Self::new(tracks, settings);
+        if !ffmpeg {
+            file.builtin = Some(builtin_decodable_tracks(path));
+        }
+        file
+    }
+
+    fn new(tracks: Vec<AudioTrackInfo>, settings: &AppSettings) -> Self {
+        // Keep different track counts and language orders independent.
+        let languages: Vec<_> = tracks
+            .iter()
+            .map(|t| {
+                let code = t.language.to_ascii_lowercase();
+                if code == "und" {
+                    String::new()
+                } else {
+                    code
+                }
+            })
+            .collect();
+        let layout = format!("{}:{}", tracks.len(), languages.join(","));
+        let mut selection =
+            settings
+                .track_selections
+                .get(&layout)
+                .cloned()
+                .unwrap_or(TrackSelection {
+                    checked: vec![],
+                    mic: None,
+                });
+        selection.checked.retain(|&i| i < tracks.len());
+        selection.checked.sort_unstable();
+        selection.checked.dedup();
+        selection.mic = selection.mic.filter(|i| selection.checked.contains(i));
+        if selection.checked.is_empty() {
+            selection.checked.extend(default_track_selection(&tracks));
+        }
+        Self {
+            tracks,
+            layout,
+            selection,
+            builtin: None,
+        }
+    }
+
+    pub fn remember(&self, settings: &mut AppSettings) {
+        settings
+            .track_selections
+            .insert(self.layout.clone(), self.selection.clone());
+    }
+
+    pub fn apply(&self, job: &mut TranscriptionJobRecord) {
+        job.mic_track = self.selection.mic;
+        job.audio_tracks = self
+            .selection
+            .checked
+            .iter()
+            .copied()
+            .filter(|&i| Some(i) != job.mic_track)
+            .collect();
+    }
+
+    pub fn needs_ffmpeg(&self) -> bool {
+        self.builtin.as_ref().is_some_and(|supported| {
+            self.selection
+                .checked
+                .iter()
+                .any(|&i| !supported.get(i).copied().unwrap_or(false))
+        })
+    }
+
+    pub fn has_mic(&self) -> bool {
+        self.selection.mic.is_some()
+    }
+
+    pub fn main_count(&self) -> usize {
+        self.selection.checked.len() - usize::from(self.has_mic())
+    }
+
+    pub fn count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    pub fn empty(&self) -> bool {
+        self.selection.checked.is_empty()
+    }
+
+    fn set_checked(&mut self, index: usize, checked: bool) {
+        let selection = &mut self.selection;
+        if checked {
+            if let Err(pos) = selection.checked.binary_search(&index) {
+                selection.checked.insert(pos, index);
+            }
+        } else {
+            selection.checked.retain(|&i| i != index);
+            if selection.mic == Some(index) {
+                selection.mic = None;
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.label(semibold("Audio Tracks"));
+        ui.vertical(|ui| {
+            ui.set_width(340.0);
+            if self.tracks.is_empty() {
+                ui.label("No audio tracks detected.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for i in 0..self.tracks.len() {
+                    let mut checked = self.selection.checked.contains(&i);
+                    let response = ui
+                        .checkbox(&mut checked, (i + 1).to_string())
+                        .on_hover_text(self.tracks[i].display_label());
+                    if response.changed() {
+                        self.set_checked(i, checked);
+                    }
+                }
+            });
+        });
+        ui.end_row();
+
+        if self.tracks.len() > 1 || self.has_mic() {
+            ui.label(semibold("Mic Track"));
+            let label = self
+                .selection
+                .mic
+                .map(|i| self.tracks[i].display_label())
+                .unwrap_or_else(|| "None".to_owned());
+            ComboBox::from_id_salt("dlg_mic_track")
+                .width(340.0)
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.selection.mic, None, "None");
+                    for &i in &self.selection.checked {
+                        ui.selectable_value(
+                            &mut self.selection.mic,
+                            Some(i),
+                            self.tracks[i].display_label(),
+                        );
+                    }
+                });
+            ui.end_row();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tracks(count: usize) -> Vec<AudioTrackInfo> {
+        (0..count)
+            .map(|index| AudioTrackInfo {
+                index,
+                title: String::new(),
+                codec: "aac".into(),
+                channels: 2,
+                bitrate_kbps: 0,
+                language: String::new(),
+                is_default: index == 1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn five_checkboxes_appear_in_one_row_above_the_mic_picker() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts_and_theme(&ctx);
+        let mut file = FileTracks::new(tracks(5), &AppSettings::default());
+        let frame = |file: &mut FileTracks| {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(540.0, 360.0),
+            ));
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::Grid::new("tracks")
+                        .num_columns(2)
+                        .show(ui, |ui| file.show(ui));
+                });
+            })
+        };
+        let _ = frame(&mut file);
+        let output = frame(&mut file);
+        let labels: std::collections::HashMap<_, _> = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some((t.galley.text(), t.pos))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for i in ["1", "2", "3", "4", "5"] {
+            assert_eq!(labels[i].y, labels["1"].y);
+            assert!(labels[i].y < labels["Mic Track"].y);
+            assert!(labels[i].x < 540.0);
+        }
+    }
+
+    #[test]
+    fn only_checked_tracks_are_used_and_the_mic_is_never_duplicated() {
+        let mut settings = AppSettings::default();
+        let mut file = FileTracks::new(tracks(5), &settings);
+        assert_eq!(file.selection.checked, vec![1]);
+        file.set_checked(3, true);
+        file.set_checked(4, true);
+        file.selection.mic = Some(3);
+        file.remember(&mut settings);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let settings: AppSettings = serde_json::from_str(&saved).unwrap();
+        let mut reopened = FileTracks::new(tracks(5), &settings);
+        let mut job = TranscriptionJobRecord::new("test".into(), "test.mkv".into(), &settings);
+        reopened.apply(&mut job);
+        assert_eq!(job.audio_tracks, [1, 4]);
+        assert_eq!(job.mic_track, Some(3));
+        reopened.set_checked(3, false);
+        reopened.apply(&mut job);
+        assert_eq!(job.mic_track, None);
+        assert_eq!(job.audio_tracks, [1, 4]);
+        assert_eq!(FileTracks::new(tracks(1), &settings).selection.checked, [0]);
+    }
+
+    #[test]
+    fn unchecked_unsupported_tracks_do_not_require_ffmpeg() {
+        let mut file = FileTracks::new(tracks(3), &AppSettings::default());
+        file.builtin = Some(vec![false, true, false]);
+        assert!(!file.needs_ffmpeg());
+        file.set_checked(2, true);
+        assert!(file.needs_ffmpeg());
+        file.set_checked(2, false);
+        file.set_checked(1, false);
+        assert!(file.empty());
+    }
+
+    #[test]
+    fn alternate_languages_follow_default_until_selected() {
+        let mut entries = tracks(2);
+        entries[0].language = "jpn".into();
+        entries[1].language = "eng".into();
+        let file = FileTracks::new(entries, &AppSettings::default());
+        assert_eq!(file.selection.checked, [1]);
+        assert!(!file.has_mic());
+    }
+}

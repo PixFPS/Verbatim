@@ -31,10 +31,7 @@ pub fn show_models_view(
     let mut action = ModelsAction::None;
 
     let all_models = catalog();
-    let any_local_asr_installed = all_models
-        .iter()
-        .filter(|m| m.backend.is_some())
-        .any(is_model_installed);
+    let any_local_asr_installed = !crate::models::installed_models().is_empty();
 
     // Page header matching Add Audio & Export: 24px Title + calm GPU dot + utility buttons (no outer card!)
     ui.horizontal(|ui| {

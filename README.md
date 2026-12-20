@@ -28,7 +28,7 @@
 
 1. Run the Windows installer and open **Verbatim** from the Start menu.
 2. In **Add Audio**, choose a transcription model and click **Continue**. Choose **Include FFmpeg** for extra media formats or **Skip FFmpeg** to start without it. Verbatim uses an existing copy if it finds one. Setup automatically installs the Speaker Diarization Pack and Silero VAD. These two components stay installed when you change models.
-3. Drop a recording or video into **Add Audio**, or record from your microphone or desktop audio. Choose the language, audio track, and whether to separate speakers.
+3. Drop a recording or video into **Add Audio**, or record from your microphone or desktop audio. Select the tracks to process, the language and whether to separate speakers. Only installed local models appear in the transcription and settings menus.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
 
@@ -40,7 +40,9 @@ Verbatim transcribes the audio from audio and video files. Its built-in decoder 
 
 You need FFmpeg for Opus audio (used by most WebM and YouTube downloads), AC3, E-AC3 and DTS audio (common in film and TV rips), and other containers such as AVI and WMV. Download it during setup or later from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe`, `ffprobe.exe` and the license. You can also point **Settings** to your own copy.
 
-If a file has more than one audio track, you choose which one to transcribe. For a recording with call audio and your microphone on separate tracks, such as one from OBS, Verbatim transcribes both and labels your lines with your name. Files with tracks in different languages default to the track the file marks as default, so two languages are never merged.
+**Audio Tracks** shows one numbered checkbox per audio track. Hover over a number for details. Check only the tracks you want to transcribe. In a batch, use **File** to review each recording. Verbatim starts with the file's default audio track and remembers your last selection for recordings with the same track count and language order.
+
+Use **Mic Track** to label one checked track with your name. Unchecking that track clears the mic assignment. Verbatim transcribes each checked track once, keeps its audio separate, and shows all selected lines in time order in **Review**. If you select several non-mic tracks, speaker identification runs independently on each.
 
 ![New Transcription dialog choosing the English track of a dual-language video](docs/screenshots/import-video.png)
 

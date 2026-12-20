@@ -40,9 +40,7 @@ impl Setup {
     pub fn visible(&self, settings: &AppSettings) -> bool {
         !self.queue.is_empty()
             || (settings.default_backend != AsrBackend::OpenAiApi
-                && !catalog()
-                    .iter()
-                    .any(|m| m.backend.is_some() && is_model_installed(m)))
+                && crate::models::installed_models().is_empty())
     }
 
     pub fn choose_model(&mut self, id: &'static str, settings: &AppSettings) {

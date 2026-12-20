@@ -530,6 +530,33 @@ fn only_speaker_and_voice_detection_models_are_protected() {
     }
 }
 
+#[derive(Debug)]
+pub struct LocalModel {
+    pub backend: AsrBackend,
+    pub id: String,
+    pub name: String,
+}
+
+pub fn installed_models() -> Vec<LocalModel> {
+    let mut models: Vec<_> = catalog().into_iter().filter_map(|m| {
+        let backend = m.backend?;
+        is_model_installed(&m).then(|| LocalModel {
+            backend, id: m.id.into(), name: m.name.into(),
+        })
+    }).collect();
+    models.extend(list_custom_ggml_models().into_iter().map(|(name, _)| LocalModel {
+        backend: AsrBackend::WhisperCpp,
+        id: format!("custom:{name}"),
+        name: format!("Custom · {name}"),
+    }));
+    models
+}
+
+pub fn model_ready(backend: AsrBackend, id: &str) -> bool {
+    backend == AsrBackend::OpenAiApi || installed_models().iter()
+        .any(|m| m.backend == backend && m.id == id)
+}
+
 /// Scans for any user-imported custom `.bin` GGML models in `models/custom/`.
 pub fn list_custom_ggml_models() -> Vec<(String, PathBuf)> {
     let dir = models_dir().join("custom");
@@ -537,7 +564,7 @@ pub fn list_custom_ggml_models() -> Vec<(String, PathBuf)> {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path
+            if model_file_present(&path) && path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("bin") || e.eq_ignore_ascii_case("gguf"))

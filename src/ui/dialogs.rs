@@ -1,9 +1,7 @@
-use crate::audio::{
-    builtin_decodable_tracks, default_track_selection, find_ffmpeg, probe_audio_tracks,
-    AudioTrackInfo,
-};
+use super::tracks::FileTracks;
+use crate::audio::find_ffmpeg;
 use crate::engines::{language_label, LANGUAGES};
-use crate::models::{catalog, list_custom_ggml_models, AsrBackend};
+use crate::models::{model_ready, AsrBackend};
 use crate::project::export::{export_project, ExportFormat, ExportOptions};
 use crate::project::{format_timestamp, Project};
 use crate::storage::{AppSettings, TranscriptionJobRecord};
@@ -17,9 +15,8 @@ pub struct NewTranscriptionDialog {
     pub open: bool,
     pub files: Vec<PathBuf>,
     pub title: String,
-    pub tracks: Vec<AudioTrackInfo>,
-    pub audio_track: usize,
-    pub mic_track: Option<usize>,
+    tracks: Vec<FileTracks>,
+    current_file: usize,
     pub mic_label: String,
     pub backend: AsrBackend,
     pub model_id: String,
@@ -30,9 +27,6 @@ pub struct NewTranscriptionDialog {
     pub use_vad: bool,
     pub initial_prompt: String,
     pub ffmpeg_available: bool,
-    /// Per file, per track: whether the built-in decoder can read it.
-    /// Only filled when FFmpeg isn't available.
-    pub builtin_support: Vec<Vec<bool>>,
 }
 
 impl NewTranscriptionDialog {
@@ -44,67 +38,61 @@ impl NewTranscriptionDialog {
             .unwrap_or("Untitled Recording")
             .to_string();
 
-        let tracks = if files.len() == 1 {
-            probe_audio_tracks(&files[0], &settings.ffmpeg_override)
-        } else {
-            vec![AudioTrackInfo {
-                index: 0,
-                title: "Default Track".to_string(),
-                codec: String::new(),
-                channels: 2,
-                bitrate_kbps: 0,
-                language: String::new(),
-                is_default: true,
-            }]
-        };
-
-        let (audio_track, mic_track) = default_track_selection(&tracks);
-
         let ffmpeg_available = find_ffmpeg(&settings.ffmpeg_override).is_some();
-        let builtin_support = if ffmpeg_available {
-            Vec::new()
-        } else {
-            files.iter().map(|p| builtin_decodable_tracks(p)).collect()
-        };
+        let tracks = files.iter()
+            .map(|path| FileTracks::probe(path, settings, ffmpeg_available))
+            .collect();
 
         Self {
             open: true,
             files,
             title,
             tracks,
-            audio_track,
-            mic_track,
+            current_file: 0,
             mic_label: settings.default_mic_name.clone(),
             backend: settings.default_backend,
             model_id: settings.default_model_id.clone(),
             language: settings.default_language.clone(),
             translate: false,
-            diarize: settings.diarize_by_default || false,
+            diarize: settings.diarize_by_default,
             speaker_count: 0,
             use_vad: settings.use_vad_by_default,
             initial_prompt: settings.default_initial_prompt.clone(),
             ffmpeg_available,
-            builtin_support,
         }
     }
 
-    /// True when a chosen track can only be read with FFmpeg, and FFmpeg isn't available.
-    fn needs_ffmpeg(&self) -> bool {
-        if self.ffmpeg_available {
-            return false;
+    pub fn remember_tracks(&self, settings: &mut AppSettings) {
+        for file in &self.tracks {
+            file.remember(settings);
         }
-        let readable = |file: usize, track: usize| {
-            self.builtin_support
-                .get(file)
-                .and_then(|tracks| tracks.get(track))
-                .copied()
-                .unwrap_or(false)
-        };
-        if self.files.len() == 1 {
-            !readable(0, self.audio_track) || self.mic_track.is_some_and(|m| !readable(0, m))
-        } else {
-            (0..self.files.len()).any(|f| !readable(f, 0))
+        if let Some(file) = self.tracks.get(self.current_file) {
+            file.remember(settings);
         }
+    }
+
+    fn problem(&self) -> Option<String> {
+        for (i, file) in self.tracks.iter().enumerate() {
+            let prefix = if self.tracks.len() > 1 { format!("File {} · ", i + 1) } else { String::new() };
+            if file.count() == 0 {
+                let reason = if self.ffmpeg_available {
+                    "No audio tracks detected. Check the source file."
+                } else {
+                    "No readable audio found. Try installing FFmpeg in Models → Video Support."
+                };
+                return Some(format!("{prefix}{reason}"));
+            }
+            if file.empty() {
+                return Some(format!("{prefix}Select at least one audio track."));
+            }
+            if file.needs_ffmpeg() {
+                return Some(format!("{prefix}A selected track requires FFmpeg. Download it in Models → Video Support."));
+            }
+        }
+        if !model_ready(self.backend, &self.model_id) {
+            return Some("Download a transcription model in Models before starting.".into());
+        }
+        None
     }
 
     pub fn show(&mut self, ctx: &Context, settings: &AppSettings) -> Option<Vec<TranscriptionJobRecord>> {
@@ -155,208 +143,112 @@ impl NewTranscriptionDialog {
                     format!("{} files queued for batch transcription", self.files.len())
                 };
                 ui.label(muted(file_summary));
-                if self.needs_ffmpeg() {
-                    let warning = if self.files.len() == 1 {
-                        "Verbatim needs FFmpeg to read this audio. Download it from Models → Video Support, then try again."
-                    } else {
-                        "Some of these files need FFmpeg to read their audio. Download it from Models → Video Support, then try again."
-                    };
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(warning).color(crate::theme::YELLOW));
-                }
                 ui.add_space(12.0);
-
-                egui::Grid::new("new_job_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 10.0])
+                let form_height = (screen.height() - 235.0).max(180.0);
+                egui::ScrollArea::vertical()
+                    .min_scrolled_height(form_height)
+                    .max_height(form_height)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        if self.files.len() == 1 {
-                            ui.label(semibold("Project Title"));
-                            ui.add_sized(
-                                [340.0, 32.0],
-                                TextEdit::singleline(&mut self.title)
-                                    .margin(Margin::symmetric(8, 6)),
-                            );
-                            ui.end_row();
-                        }
-
-                        // Multi-track picker (exact VoiceDesk workflow for OBS recordings!)
-                        if self.tracks.len() > 1 {
-                            ui.label(semibold("Call / Main Audio"));
-                            let main_lbl = self
-                                .tracks
-                                .get(self.audio_track)
-                                .map(|t| t.display_label())
-                                .unwrap_or_else(|| "Track 1".to_string());
-                            egui::ComboBox::from_id_salt("dlg_main_track")
-                                .width(340.0)
-                                .selected_text(main_lbl)
-                                .show_ui(ui, |ui| {
-                                    for t in &self.tracks {
-                                        ui.selectable_value(
-                                            &mut self.audio_track,
-                                            t.index,
-                                            t.display_label(),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-
-                            ui.label(semibold("Separate Mic Track"));
-                            let mic_lbl = match self.mic_track {
-                                None => "None · voices mixed together".to_string(),
-                                Some(idx) => self
-                                    .tracks
-                                    .get(idx)
-                                    .map(|t| t.display_label())
-                                    .unwrap_or_else(|| format!("Track {}", idx + 1)),
-                            };
-                            egui::ComboBox::from_id_salt("dlg_mic_track")
-                                .width(340.0)
-                                .selected_text(mic_lbl)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut self.mic_track,
-                                        None,
-                                        "None · voices mixed together",
+                        egui::Grid::new("new_job_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 10.0])
+                            .show(ui, |ui| {
+                                if self.files.len() == 1 {
+                                    ui.label(semibold("Project Title"));
+                                    ui.add_sized(
+                                        [340.0, 32.0],
+                                        TextEdit::singleline(&mut self.title)
+                                            .margin(Margin::symmetric(8, 6)),
                                     );
-                                    for t in &self.tracks {
-                                        if t.index != self.audio_track {
-                                            ui.selectable_value(
-                                                &mut self.mic_track,
-                                                Some(t.index),
-                                                t.display_label(),
-                                            );
-                                        }
+                                    ui.end_row();
+                                }
+
+                                if self.files.len() > 1 {
+                                    let file_label = |i: usize| {
+                                        let name = self.files[i].file_name().unwrap_or_default().to_string_lossy();
+                                        format!("{} · {} tracks · {}", i + 1, self.tracks[i].count(), name)
+                                    };
+                                    ui.label(semibold("File"));
+                                    egui::ComboBox::from_id_salt("dlg_track_file")
+                                        .width(340.0)
+                                        .selected_text(file_label(self.current_file))
+                                        .show_ui(ui, |ui| {
+                                            for i in 0..self.files.len() {
+                                                ui.selectable_value(&mut self.current_file, i, file_label(i));
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
+
+                                if let Some(tracks) = self.tracks.get_mut(self.current_file) {
+                                    tracks.show(ui);
+                                }
+                                if self.tracks.get(self.current_file).is_some_and(FileTracks::has_mic) {
+                                    ui.label(semibold("Mic Speaker Name"));
+                                    ui.add_sized(
+                                        [220.0, 32.0],
+                                        TextEdit::singleline(&mut self.mic_label)
+                                            .hint_text("e.g. Me")
+                                            .margin(Margin::symmetric(8, 6)),
+                                    );
+                                    ui.end_row();
+                                }
+
+                                super::model_picker::show(ui, &mut self.backend, &mut self.model_id, 340.0, false);
+
+                                ui.label(semibold("Language & Task"));
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("dlg_lang")
+                                        .width(155.0)
+                                        .selected_text(language_label(&self.language))
+                                        .show_ui(ui, |ui| {
+                                            for &(code, lbl) in LANGUAGES {
+                                                ui.selectable_value(
+                                                    &mut self.language,
+                                                    code.to_string(),
+                                                    lbl,
+                                                );
+                                            }
+                                        });
+                                    ui.checkbox(&mut self.translate, "Translate to English");
+                                });
+                                ui.end_row();
+
+                                ui.label(semibold("Voice Identification"));
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.diarize, "Separate Speakers");
+                                    if self.diarize {
+                                        ui.add_space(8.0);
+                                        let multiple = self.tracks.iter().any(|f| f.main_count() > 1);
+                                        ui.label(muted(if multiple { "Per track (0=auto)" } else { "Total (0=auto)" }));
+                                        ui.add(egui::DragValue::new(&mut self.speaker_count).range(0..=20));
                                     }
                                 });
-                            ui.end_row();
+                                ui.end_row();
 
-                            if self.mic_track.is_some() {
-                                ui.label(semibold("Mic Speaker Name"));
+                                ui.label(semibold("Initial Prompt"));
                                 ui.add_sized(
-                                    [220.0, 32.0],
-                                    TextEdit::singleline(&mut self.mic_label)
-                                        .hint_text("e.g. Me")
+                                    [340.0, 32.0],
+                                    TextEdit::singleline(&mut self.initial_prompt)
+                                        .hint_text("Optional names, terms, or acronyms...")
                                         .margin(Margin::symmetric(8, 6)),
                                 );
                                 ui.end_row();
-                            }
-                        }
 
-                        ui.label(semibold("Engine"));
-                        egui::ComboBox::from_id_salt("dlg_backend")
-                            .width(340.0)
-                            .selected_text(self.backend.label())
-                            .show_ui(ui, |ui| {
-                                for &b in AsrBackend::ALL {
-                                    if ui.selectable_value(&mut self.backend, b, b.label()).changed()
-                                    {
-                                        if let Some(first) = catalog()
-                                            .into_iter()
-                                            .find(|m| m.backend == Some(b))
-                                        {
-                                            self.model_id = first.id.to_string();
-                                        }
-                                    }
-                                }
+                                ui.label(semibold("Voice Activity"));
+                                ui.checkbox(&mut self.use_vad, "Trim silence with VAD (prevents hallucinations)");
+                                ui.end_row();
                             });
-                        ui.end_row();
-
-                        if self.backend != AsrBackend::OpenAiApi {
-                            ui.label(semibold("Model"));
-                            let matching: Vec<_> = catalog()
-                                .into_iter()
-                                .filter(|m| m.backend == Some(self.backend))
-                                .collect();
-                            let customs = if self.backend == AsrBackend::WhisperCpp {
-                                list_custom_ggml_models()
-                            } else {
-                                Vec::new()
-                            };
-                            let cur_label = matching
-                                .iter()
-                                .find(|m| m.id == self.model_id)
-                                .map(|m| m.name.to_string())
-                                .unwrap_or_else(|| self.model_id.clone());
-                            egui::ComboBox::from_id_salt("dlg_model")
-                                .width(340.0)
-                                .selected_text(cur_label)
-                                .show_ui(ui, |ui| {
-                                    for m in &matching {
-                                        let suffix = if crate::models::is_model_installed(m) {
-                                            ""
-                                        } else {
-                                            " (Download in Models)"
-                                        };
-                                        ui.selectable_value(
-                                            &mut self.model_id,
-                                            m.id.to_string(),
-                                            format!("{}{}", m.name, suffix),
-                                        );
-                                    }
-                                    for (cname, _) in &customs {
-                                        ui.selectable_value(
-                                            &mut self.model_id,
-                                            format!("custom:{cname}"),
-                                            format!("Custom: {cname}"),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-                        } else {
-                            ui.label(semibold("Privacy"));
-                            ui.label("Audio and prompt go to the active API profile.");
-                            ui.end_row();
-                        }
-
-                        ui.label(semibold("Language & Task"));
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("dlg_lang")
-                                .width(155.0)
-                                .selected_text(language_label(&self.language))
-                                .show_ui(ui, |ui| {
-                                    for &(code, lbl) in LANGUAGES {
-                                        ui.selectable_value(
-                                            &mut self.language,
-                                            code.to_string(),
-                                            lbl,
-                                        );
-                                    }
-                                });
-                            ui.checkbox(&mut self.translate, "Translate to English");
-                        });
-                        ui.end_row();
-
-                        ui.label(semibold("Voice Identification"));
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.diarize, "Separate Speakers");
-                            if self.diarize {
-                                ui.add_space(8.0);
-                                ui.label(muted("Total Voices (0=Auto):"));
-                                ui.add(egui::DragValue::new(&mut self.speaker_count).range(0..=20));
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label(semibold("Initial Prompt"));
-                        ui.add_sized(
-                            [340.0, 32.0],
-                            TextEdit::singleline(&mut self.initial_prompt)
-                                .hint_text("Optional custom terms, hero names, or acronyms...")
-                                .margin(Margin::symmetric(8, 6)),
-                        );
-                        ui.end_row();
-
-                        ui.label(semibold("Voice Activity"));
-                        ui.checkbox(&mut self.use_vad, "Trim silence with VAD (prevents hallucinations)");
-                        ui.end_row();
-                    });
-
+                });
+                let problem = self.problem();
+                if let Some(message) = &problem {
+                    ui.label(RichText::new(message).color(crate::theme::YELLOW));
+                }
                 ui.add_space(16.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(primary_button("Start Transcription").min_size(Vec2::new(150.0, 36.0)))
+                        .add_enabled(problem.is_none(), primary_button("Start Transcription").min_size(Vec2::new(150.0, 36.0)))
                         .clicked()
                     {
                         let mut jobs = Vec::new();
@@ -380,8 +272,7 @@ impl NewTranscriptionDialog {
                             job.task_translate = self.translate;
                             job.diarize = self.diarize;
                             job.speaker_count = self.speaker_count;
-                            job.audio_track = self.audio_track;
-                            job.mic_track = self.mic_track;
+                            self.tracks[idx].apply(&mut job);
                             job.mic_label = self.mic_label.clone();
                             job.use_vad = self.use_vad;
                             job.initial_prompt = self.initial_prompt.clone();
@@ -407,13 +298,14 @@ impl NewTranscriptionDialog {
 }
 
 pub struct VoiceCountDialog {
+    pub per_track: bool,
     pub open: bool,
     pub count: usize,
 }
 
 impl Default for VoiceCountDialog {
     fn default() -> Self {
-        Self { open: false, count: 0 }
+        Self { open: false, count: 0, per_track: false }
     }
 }
 
@@ -438,12 +330,14 @@ impl VoiceCountDialog {
                     .inner_margin(Margin::same(22)),
             )
             .show(ctx, |ui| {
-                ui.label(muted(
-                    "Count everyone who speaks in this recording (including your separate mic if present). Use 0 for automatic voice clustering. Re-clustering uses cached voice prints when available.",
-                ));
+                ui.label(muted(if self.per_track {
+                    "Verbatim identifies voices independently on each track. Use 0 to detect the number on each one. The mic stays separate."
+                } else {
+                    "Count everyone who speaks, including the mic. Use 0 for automatic detection."
+                }));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    ui.label(semibold("Total Speakers (0 = Auto):"));
+                    ui.label(semibold(if self.per_track { "Voices per track (0 = Auto)" } else { "Total Speakers (0 = Auto)" }));
                     ui.add(egui::DragValue::new(&mut self.count).range(0..=20));
                 });
                 ui.add_space(18.0);

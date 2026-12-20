@@ -1,11 +1,13 @@
 pub mod add_audio;
 pub mod dialogs;
 pub mod export_view;
+mod model_picker;
 pub mod models_view;
 pub mod queue;
 pub mod recorder_view;
 pub mod settings_view;
 mod setup;
+mod tracks;
 pub mod workbench;
 
 use crate::audio::player::AudioPlayer;
@@ -101,24 +103,11 @@ impl VerbatimApp {
 
         let storage = Storage::open().expect("Failed to open local SQLite storage");
         let mut settings = storage.load_settings();
-        // Auto-fallback default model at startup if the saved default isn't installed but another local ASR model is!
-        if settings.default_backend != crate::models::AsrBackend::OpenAiApi {
-            let default_installed = crate::models::find_spec(&settings.default_model_id)
-                .map(|s| crate::models::is_model_installed(&s))
-                .unwrap_or(false);
-            if !default_installed {
-                if let Some(first_installed) = crate::models::catalog()
-                    .into_iter()
-                    .find(|m| m.backend.is_some() && crate::models::is_model_installed(m))
-                {
-                    if let Some(b) = first_installed.backend {
-                        settings.default_backend = b;
-                        settings.default_model_id = first_installed.id.to_string();
-                        let _ = storage.save_settings(&settings);
-                    }
-                }
-            }
-        }
+        model_picker::select_installed(
+            &mut settings.default_backend,
+            &mut settings.default_model_id,
+            &crate::models::installed_models(),
+        );
         let jobs = storage.load_jobs();
         let mut worker = WorkerHandle::spawn();
         worker.configure_folder_watch(&settings.folder_watch);
@@ -367,8 +356,21 @@ impl VerbatimApp {
         }
     }
 
+    fn refresh_default_model(&mut self) {
+        model_picker::select_installed(
+            &mut self.settings.default_backend,
+            &mut self.settings.default_model_id,
+            &crate::models::installed_models(),
+        );
+        let _ = self.storage.save_settings(&self.settings);
+    }
+
     fn enqueue_jobs(&mut self, jobs: Vec<TranscriptionJobRecord>, from_watch: bool) {
         for mut job in jobs {
+            if !crate::models::model_ready(job.backend, &job.model_id) {
+                self.status_line = "Install the selected transcription model in Models before retrying.".into();
+                return;
+            }
             job.status = JobStatus::Running;
             job.stage = "Starting...".to_string();
             let _ = self.storage.upsert_job(&job);
@@ -496,19 +498,7 @@ impl VerbatimApp {
                 }
                 WorkerEvent::DownloadFinished { model_id } => {
                     self.active_downloads.remove(&model_id);
-                    // Fix: if the current default model isn't installed and we just downloaded an ASR model, switch default to it!
-                    let cur_installed = crate::models::find_spec(&self.settings.default_model_id)
-                        .map(|s| crate::models::is_model_installed(&s))
-                        .unwrap_or(false);
-                    if !cur_installed {
-                        if let Some(spec) = crate::models::find_spec(&model_id) {
-                            if let Some(backend) = spec.backend {
-                                self.settings.default_backend = backend;
-                                self.settings.default_model_id = model_id.clone();
-                                let _ = self.storage.save_settings(&self.settings);
-                            }
-                        }
-                    }
+                    self.refresh_default_model();
                     if self.setup.queue.front().is_some_and(|m| m.id == model_id) {
                         self.setup.queue.pop_front();
                         if let Some(next) = self.setup.queue.front() {
@@ -1037,12 +1027,11 @@ impl eframe::App for VerbatimApp {
                     WorkbenchAction::OpenNewRecording => self.open_file_picker_for_new_recording(),
                     WorkbenchAction::OpenProjectDialog => self.open_project_file_dialog(),
                     WorkbenchAction::OpenVoiceCount => {
-                        self.voice_count_dialog.count = self
-                            .workbench
-                            .project
-                            .as_ref()
-                            .map(|p| p.expected_speakers)
-                            .unwrap_or(0);
+                        if let Some(project) = &self.workbench.project {
+                            let per_track = !project.numbered_tracks().is_empty();
+                            self.voice_count_dialog.per_track = per_track;
+                            self.voice_count_dialog.count = if per_track { 0 } else { project.expected_speakers };
+                        }
                         self.voice_count_dialog.open = true;
                     }
                     WorkbenchAction::OpenExport => {
@@ -1100,6 +1089,7 @@ impl eframe::App for VerbatimApp {
                                     let dest = dest_dir.join(name);
                                     match std::fs::copy(&src, &dest) {
                                         Ok(_) => {
+                                            self.refresh_default_model();
                                             self.status_line =
                                                 format!("Imported custom model {}", dest.display());
                                         }
@@ -1116,7 +1106,10 @@ impl eframe::App for VerbatimApp {
                             let _ = self.storage.save_settings(&self.settings);
                             self.status_line = format!("Default model set to '{model_id}'.");
                         }
-                        ModelsAction::StatusMessage(m) => self.status_line = m,
+                        ModelsAction::StatusMessage(m) => {
+                            self.refresh_default_model();
+                            self.status_line = m;
+                        }
                     }
                 }
                 ActiveTab::Settings => {
@@ -1157,6 +1150,8 @@ impl eframe::App for VerbatimApp {
         // Modals
         if let Some(mut dlg) = self.new_job_dialog.take() {
             if let Some(jobs) = dlg.show(ctx, &self.settings) {
+                dlg.remember_tracks(&mut self.settings);
+                let _ = self.storage.save_settings(&self.settings);
                 self.enqueue_jobs(jobs, false);
             }
             if dlg.open {

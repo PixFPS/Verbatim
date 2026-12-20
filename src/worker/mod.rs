@@ -354,6 +354,86 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
     }
 }
 
+fn track_plan(job: &TranscriptionJobRecord) -> Result<Vec<(usize, String)>> {
+    let mut plan = Vec::new();
+    if let Some(i) = job.mic_track {
+        plan.push((i, "mic".into()));
+    }
+    for &i in &job.audio_tracks {
+        if plan.iter().any(|(index, _)| *index == i) {
+            continue;
+        }
+        let source = if job.audio_tracks.len() == 1 {
+            "audio".to_owned()
+        } else {
+            format!("track_{}", i + 1)
+        };
+        plan.push((i, source));
+    }
+    if plan.is_empty() {
+        return Err(anyhow!("Select at least one audio track."));
+    }
+    Ok(plan)
+}
+
+#[test]
+fn selected_streams_are_independent_and_the_mic_runs_once() {
+    let mut job = TranscriptionJobRecord::new("test".into(), "test.mp4".into(), &AppSettings::default());
+    job.audio_tracks = vec![1, 3, 4];
+    job.mic_track = Some(3);
+    assert_eq!(track_plan(&job).unwrap(), [
+        (3, "mic".into()), (1, "track_2".into()), (4, "track_5".into())
+    ]);
+    job.audio_tracks.clear();
+    assert_eq!(track_plan(&job).unwrap(), [(3, "mic".into())]);
+    job.mic_track = None;
+    assert!(track_plan(&job).is_err());
+}
+
+#[test]
+fn legacy_job_preserves_the_original_track_on_retry() {
+    let job = TranscriptionJobRecord::new("test".into(), "test.mp4".into(), &AppSettings::default());
+    let mut legacy = serde_json::to_value(job).unwrap();
+    legacy.as_object_mut().unwrap().remove("audio_tracks");
+    legacy["audio_track"] = 2.into();
+    legacy["mic_track"] = 0.into();
+    let job = serde_json::from_value(legacy).unwrap();
+    assert_eq!(track_plan(&job).unwrap(), [(0, "mic".into()), (2, "audio".into())]);
+}
+
+fn cache_path(folder: &Path, source: &str) -> PathBuf {
+    if source == "audio" {
+        folder.join("diarize_cache.json")
+    } else {
+        folder.join(format!("{source}.diarize_cache.json"))
+    }
+}
+
+fn append_track(project: &mut Project, source: &str, mic_label: &str, mut rows: Vec<TranscriptRow>) {
+    let mut keys: Vec<_> = rows.iter().map(|row| row.speaker).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        keys.push(0);
+    }
+    let offset = project.names.len();
+    for row in &mut rows {
+        row.speaker = offset + keys.binary_search(&row.speaker).unwrap();
+    }
+    for i in 0..keys.len() {
+        let label = if source == "mic" {
+            if mic_label.trim().is_empty() { "Me".into() } else { mic_label.trim().to_owned() }
+        } else if let Some(number) = source.strip_prefix("track_") {
+            if keys.len() == 1 { format!("Track {number}") }
+            else { format!("Track {number} · Voice {}", i + 1) }
+        } else {
+            String::new()
+        };
+        project.names.push(label);
+    }
+    project.rows.extend(rows);
+}
+
 fn execute_transcription_job(
     mut job: TranscriptionJobRecord,
     settings: &AppSettings,
@@ -374,6 +454,7 @@ fn execute_transcription_job(
         return Err(anyhow!("Source file does not exist: {}", src.display()));
     }
 
+    let tracks = track_plan(&job)?;
     let tag = Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let safe_stem: String = job
         .title
@@ -381,32 +462,13 @@ fn execute_transcription_job(
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .take(40)
         .collect();
-    let project_folder = projects_dir().join(format!("{tag}_{safe_stem}"));
+    let project_folder = projects_dir().join(format!("{tag}_{safe_stem}_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
     std::fs::create_dir_all(&project_folder)?;
 
-    emit(0.03, "Extracting primary audio track...");
-    let main_wav = project_folder.join("audio.wav");
-    let main_samples = extract_track_to_wav(&src, job.audio_track, &main_wav, &settings.ffmpeg_override)?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(anyhow!("Canceled"));
-    }
-
-    let duration_secs = main_samples.len() as f64 / TARGET_SAMPLE_RATE as f64;
-    job.duration_secs = Some(duration_secs);
-
-    let mut audio_sources = HashMap::new();
-    audio_sources.insert("audio".to_string(), main_wav.clone());
-
-    let mic_samples = if let Some(mic_idx) = job.mic_track {
-        emit(0.08, "Extracting separate microphone track...");
-        let mic_wav = project_folder.join("mic.wav");
-        let s = extract_track_to_wav(&src, mic_idx, &mic_wav, &settings.ffmpeg_override)?;
-        audio_sources.insert("mic".to_string(), mic_wav);
-        Some(s)
-    } else {
-        None
-    };
-
+    let mut project = Project::new_empty(job.title.clone());
+    // append_track creates the first speaker, including the mic when selected.
+    project.names.clear();
+    let mut duration_secs = 0.0_f64;
     let cfg = TranscriptionConfig {
         backend: job.backend,
         model_id: job.model_id.clone(),
@@ -420,149 +482,63 @@ fn execute_transcription_job(
         api_profile: settings.api_profiles.get(settings.active_api_profile).cloned(),
     };
 
-    // Transcribe main track
-    let asr_weight = if job.diarize { 0.55 } else { 0.85 };
-    let main_out = transcribe_audio(&main_samples, &cfg, cancel.clone(), |p, s| {
-        emit(0.10 + p * asr_weight, s);
-    })?;
-
-    let main_words: Vec<WordTiming> = main_out
-        .segments
-        .iter()
-        .flat_map(|s| s.words.clone())
-        .collect();
-
-    // Save word cache for instant Voice Count re-clustering!
-    let _ = std::fs::write(
-        project_folder.join("audio.words.json"),
-        serde_json::to_string(&main_words)?,
-    );
-
-    // Optional separate mic transcription
-    let mic_words = if let Some(ref ms) = mic_samples {
-        let mic_out = transcribe_audio(ms, &cfg, cancel.clone(), |p, s| {
-            emit(0.10 + asr_weight * 0.7 + p * 0.15, &format!("Mic: {s}"));
+    // Decode one selected stream at a time. Never feed audio from another stream
+    // to the recognizer or reuse a speaker identity across independent tracks.
+    for (position, (index, source)) in tracks.iter().enumerate() {
+        let progress = |p: f32, stage: &str| {
+            let overall = (position as f32 + p.clamp(0.0, 1.0)) / tracks.len() as f32;
+            emit(overall * 0.97, &format!("Track {} · {stage}", index + 1));
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("Canceled"));
+        }
+        progress(0.0, "Extracting audio…");
+        let wav = project_folder.join(format!("{source}.wav"));
+        let samples = extract_track_to_wav(&src, *index, &wav, &settings.ffmpeg_override)?;
+        duration_secs = duration_secs.max(samples.len() as f64 / TARGET_SAMPLE_RATE as f64);
+        project.audio_sources.insert(source.clone(), wav);
+        let identify = job.diarize && source != "mic";
+        let weight = if identify { 0.55 } else { 0.9 };
+        let out = transcribe_audio(&samples, &cfg, cancel.clone(), |p, s| {
+            progress(0.1 + p * weight, s)
         })?;
-        let words: Vec<WordTiming> = mic_out
-            .segments
-            .iter()
-            .flat_map(|s| s.words.clone())
-            .collect();
-        let _ = std::fs::write(
-            project_folder.join("mic.words.json"),
-            serde_json::to_string(&words)?,
-        );
-        Some(words)
-    } else {
-        None
-    };
-
-    let mut rows: Vec<TranscriptRow>;
-    let names: Vec<String>;
-    let expected: usize;
-
-    if job.diarize {
-        let call_speakers = if mic_words.is_some() && job.speaker_count > 1 {
-            job.speaker_count - 1
-        } else {
-            job.speaker_count
-        };
-        let (spans, cache) = diarize_audio(
-            &main_samples,
-            call_speakers,
-            settings.cpu_threads,
-            cancel.clone(),
-            |p, s| emit(0.66 + p * 0.30, s),
-        )?;
-        let _ = std::fs::write(
-            project_folder.join("diarize_cache.json"),
-            serde_json::to_string(&cache)?,
-        );
-
-        let offset = if mic_words.is_some() { 1 } else { 0 };
-        rows = group_words_with_speakers(&main_words, "audio", Some(&spans), offset);
-        if let Some(ref mw) = mic_words {
-            rows.extend(group_words_with_speakers(mw, "mic", None, 0));
+        project.model_name = Some(out.model_label);
+        if project.language.is_none() || source != "mic" && position == 1 && job.mic_track.is_some() {
+            project.language = out.detected_language;
         }
-        rows.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Normalize speaker indices cleanly to 0..K
-        let mut unique_keys: Vec<usize> = rows.iter().map(|r| r.speaker).collect();
-        unique_keys.sort_unstable();
-        unique_keys.dedup();
-        if unique_keys.is_empty() {
-            unique_keys.push(0);
-        }
-        names = unique_keys
-            .iter()
-            .map(|&k| {
-                if k == 0 && mic_words.is_some() {
-                    if job.mic_label.trim().is_empty() {
-                        "Me".to_string()
-                    } else {
-                        job.mic_label.trim().to_string()
-                    }
-                } else {
-                    String::new()
-                }
-            })
-            .collect();
-        for r in &mut rows {
-            if let Some(pos) = unique_keys.iter().position(|&k| k == r.speaker) {
-                r.speaker = pos;
+        let words: Vec<WordTiming> = out.segments.iter().flat_map(|s| {
+            if s.words.is_empty() {
+                crate::engines::whisper::estimate_word_timings(&s.text, s.start, s.end)
+            } else {
+                s.words.clone()
             }
-        }
-        expected = if job.speaker_count > 0 {
-            job.speaker_count
-        } else {
-            names.len()
-        };
-    } else {
-        let offset = if mic_words.is_some() { 1 } else { 0 };
-        rows = main_out
-            .segments
-            .into_iter()
-            .map(|s| TranscriptRow {
-                start: s.start,
-                end: s.end,
-                text: s.text,
-                speaker: offset,
-                source: "audio".to_string(),
-                needs_review: false,
-                words: s.words,
-            })
-            .collect();
-        if let Some(ref mw) = mic_words {
-            rows.extend(group_words_with_speakers(mw, "mic", None, 0));
-            rows.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
-            names = vec![
-                if job.mic_label.trim().is_empty() {
-                    "Me".to_string()
-                } else {
-                    job.mic_label.trim().to_string()
-                },
-                String::new(),
-            ];
-            expected = 2;
-        } else {
-            names = vec![String::new()];
-            expected = 1;
-        }
-    }
+        }).collect();
+        std::fs::write(project_folder.join(format!("{source}.words.json")), serde_json::to_vec(&words)?)?;
 
+        let rows = if identify && !words.is_empty() {
+            let count = if job.mic_track.is_some() && job.audio_tracks.len() == 1 && job.speaker_count > 1 {
+                job.speaker_count - 1
+            } else {
+                job.speaker_count
+            };
+            let (spans, cache) = diarize_audio(&samples, count, settings.cpu_threads, cancel.clone(),
+                |p, s| progress(0.65 + p * 0.35, s))?;
+            std::fs::write(cache_path(&project_folder, source), serde_json::to_vec(&cache)?)?;
+            group_words_with_speakers(&words, source, Some(&spans), 0)
+        } else {
+            out.segments.into_iter().map(|s| TranscriptRow {
+                start: s.start, end: s.end, text: s.text, speaker: 0,
+                source: source.clone(), needs_review: false, words: s.words,
+            }).collect()
+        };
+        append_track(&mut project, source, &job.mic_label, rows);
+    }
+    project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
+    project.expected_speakers = project.names.len().max(1);
+    project.duration_secs = Some(duration_secs);
+    job.duration_secs = Some(duration_secs);
     let project_path = project_folder.join(format!("{safe_stem}.verbatim.json"));
-    let project = Project {
-        title: job.title.clone(),
-        expected_speakers: expected,
-        names,
-        rows,
-        model_name: Some(main_out.model_label),
-        language: main_out.detected_language,
-        duration_secs: Some(duration_secs),
-        audio_sources,
-        path: Some(project_path.clone()),
-        is_vdesk_format: false,
-    };
+    project.path = Some(project_path.clone());
     project.save()?;
 
     // Handle Folder Watch auto-export if triggered by watcher
@@ -599,6 +575,63 @@ fn execute_transcription_job(
     Ok((job, project_path))
 }
 
+/// Rebuild each selected stream using only its own audio and word timings.
+fn recluster_tracks(
+    mut project: Project,
+    dir: &Path,
+    count: usize,
+    threads: usize,
+) -> Result<(Project, String)> {
+    let old_rows = std::mem::take(&mut project.rows);
+    let old_names = std::mem::take(&mut project.names);
+    if project.audio_sources.contains_key("mic") {
+        let mic = old_rows.iter().filter(|r| r.source == "mic").cloned().collect();
+        let name = old_names.first().map(String::as_str).unwrap_or("Me");
+        append_track(&mut project, "mic", name, mic);
+    }
+    for number in project.numbered_tracks() {
+        let source = format!("track_{number}");
+        let cache_file = cache_path(dir, &source);
+        let words: Vec<WordTiming> = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("{source}.words.json")))?
+        )?;
+        let rows = if words.is_empty() {
+            Vec::new()
+        } else {
+            let spans = if cache_file.exists() {
+                let cache = serde_json::from_slice(&std::fs::read(&cache_file)?)?;
+                cluster_from_cache(&cache, count, 0.55)?
+            } else {
+                let path = project.resolve_audio_path(&source)
+                    .ok_or_else(|| anyhow!("Could not find audio for track {number}"))?;
+                let samples = crate::audio::decode_wav_to_16k_mono(&path)?;
+                let (spans, cache) = diarize_audio(&samples, count, threads,
+                    Arc::new(AtomicBool::new(false)), |_, _| {})?;
+                std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
+                spans
+            };
+            group_words_with_speakers(&words, &source, Some(&spans), 0)
+        };
+        let offset = project.names.len();
+        append_track(&mut project, &source, "", rows);
+        let mut previous: Vec<_> = old_rows.iter()
+            .filter(|r| r.source == source).map(|r| r.speaker).collect();
+        previous.sort_unstable();
+        previous.dedup();
+        for (name, old) in project.names[offset..].iter_mut().zip(previous) {
+            if let Some(custom) = old_names.get(old) {
+                if !custom.starts_with(&format!("Track {number}")) {
+                    name.clone_from(custom);
+                }
+            }
+        }
+    }
+    project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
+    project.expected_speakers = project.names.len();
+    project.save()?;
+    Ok((project, "Rebuilt voice groups for each audio track.".into()))
+}
+
 fn execute_recluster(
     mut project: Project,
     new_speaker_count: usize,
@@ -611,6 +644,12 @@ fn execute_recluster(
         .ok_or_else(|| anyhow!("Project has no folder on disk"))?
         .to_path_buf();
 
+    if !project.numbered_tracks().is_empty() {
+        return recluster_tracks(project, &dir, new_speaker_count, threads);
+    }
+    if project.audio_sources.len() == 1 && project.audio_sources.contains_key("mic") {
+        return Ok((project, "The microphone is already labeled as one speaker.".into()));
+    }
     let cache_path = dir.join("diarize_cache.json");
     // Legacy compact projects use their own microphone track label.
     let legacy_mic = project.is_vdesk_format.then(|| {

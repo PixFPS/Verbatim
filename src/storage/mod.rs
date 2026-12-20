@@ -49,7 +49,8 @@ pub struct TranscriptionJobRecord {
     pub task_translate: bool,
     pub diarize: bool,
     pub speaker_count: usize, // 0 = auto
-    pub audio_track: usize,
+    #[serde(alias = "audio_track", deserialize_with = "read_tracks")]
+    pub audio_tracks: Vec<usize>,
     pub mic_track: Option<usize>,
     pub mic_label: String,
     pub initial_prompt: String,
@@ -61,6 +62,23 @@ pub struct TranscriptionJobRecord {
     pub duration_secs: Option<f64>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+}
+
+// Jobs saved before multitrack selection contain one numeric audio_track.
+fn read_tracks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<usize>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Tracks { Single(usize), Many(Vec<usize>) }
+    Ok(match Tracks::deserialize(d)? {
+        Tracks::Single(index) => vec![index],
+        Tracks::Many(indices) => indices,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrackSelection {
+    pub checked: Vec<usize>,
+    pub mic: Option<usize>,
 }
 
 impl TranscriptionJobRecord {
@@ -76,7 +94,7 @@ impl TranscriptionJobRecord {
             task_translate: false,
             diarize: settings.diarize_by_default,
             speaker_count: 0,
-            audio_track: 0,
+            audio_tracks: vec![0],
             mic_track: None,
             mic_label: settings.default_mic_name.clone(),
             initial_prompt: settings.default_initial_prompt.clone(),
@@ -141,6 +159,8 @@ pub struct AppSettings {
     pub default_language: String, // "auto", "en", "de", etc.
     pub default_initial_prompt: String,
     pub default_mic_name: String,
+    #[serde(default)]
+    pub track_selections: std::collections::HashMap<String, TrackSelection>,
     pub use_gpu: bool,
     pub cpu_threads: usize,
     pub use_vad_by_default: bool,
@@ -172,6 +192,7 @@ impl Default for AppSettings {
             default_language: "auto".to_string(),
             default_initial_prompt: String::new(),
             default_mic_name: "Me".to_string(),
+            track_selections: Default::default(),
             use_gpu: true,
             cpu_threads: threads,
             use_vad_by_default: true,

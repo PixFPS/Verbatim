@@ -65,6 +65,14 @@ pub(crate) fn valid_source_name(name: &str) -> bool {
 }
 
 impl Project {
+    pub fn numbered_tracks(&self) -> Vec<usize> {
+        let mut tracks: Vec<_> = self.audio_sources.keys()
+            .filter_map(|s| s.strip_prefix("track_")?.parse::<usize>().ok())
+            .collect();
+        tracks.sort_unstable();
+        tracks
+    }
+
     pub fn new_empty(title: String) -> Self {
         Self {
             title,

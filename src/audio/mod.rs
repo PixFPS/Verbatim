@@ -39,44 +39,9 @@ pub struct AudioTrackInfo {
     pub is_default: bool,
 }
 
-/// Picks the main and optional mic track for a new job.
-/// Tracks tagged with different languages are alternate dubs, not a call/mic split,
-/// so only untagged multi-track files (e.g. OBS recordings) get the mic split default.
-pub fn default_track_selection(tracks: &[AudioTrackInfo]) -> (usize, Option<usize>) {
-    let mut languages: Vec<&str> = tracks
-        .iter()
-        .map(|t| t.language.trim())
-        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und"))
-        .collect();
-    languages.sort_unstable();
-    languages.dedup();
-    if tracks.len() >= 2 && languages.len() < 2 {
-        return (tracks[1].index, Some(tracks[0].index));
-    }
-    let main = tracks
-        .iter()
-        .find(|t| t.is_default)
-        .or_else(|| tracks.first())
-        .map(|t| t.index)
-        .unwrap_or(0);
-    (main, None)
-}
-
-#[test]
-fn alternate_language_tracks_are_not_split_into_mic_and_call() {
-    let track = |index: usize, language: &str, is_default: bool| AudioTrackInfo {
-        index,
-        title: String::new(),
-        codec: "aac".into(),
-        channels: 2,
-        bitrate_kbps: 0,
-        language: language.into(),
-        is_default,
-    };
-    assert_eq!(default_track_selection(&[track(0, "jpn", false), track(1, "eng", true)]), (1, None));
-    assert_eq!(default_track_selection(&[track(0, "jpn", false), track(1, "eng", false)]), (0, None));
-    assert_eq!(default_track_selection(&[track(0, "", false), track(1, "", false)]), (1, Some(0)));
-    assert_eq!(default_track_selection(&[track(0, "und", true)]), (0, None));
+/// Use the container default until the user chooses the tracks and mic.
+pub fn default_track_selection(tracks: &[AudioTrackInfo]) -> Option<usize> {
+    tracks.iter().find(|t| t.is_default).or_else(|| tracks.first()).map(|t| t.index)
 }
 
 #[test]
@@ -235,9 +200,7 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
                                 is_default,
                             });
                         }
-                        if !tracks.is_empty() {
-                            return tracks;
-                        }
+                        return tracks;
                     }
                 }
             }
@@ -245,25 +208,7 @@ pub fn probe_audio_tracks(path: &Path, ffmpeg_override: &str) -> Vec<AudioTrackI
     }
 
     // Without FFprobe, list the tracks the built-in decoder can read.
-    if let Ok(tracks) = probe_tracks_via_symphonia(path) {
-        if !tracks.is_empty() {
-            return tracks;
-        }
-    }
-
-    vec![AudioTrackInfo {
-        index: 0,
-        title: "Default Audio".to_string(),
-        codec: path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("audio")
-            .to_string(),
-        channels: 2,
-        bitrate_kbps: 0,
-        language: String::new(),
-        is_default: true,
-    }]
+    probe_tracks_via_symphonia(path).unwrap_or_default()
 }
 
 /// For each track `decode_via_symphonia` can index, whether the built-in decoder
@@ -452,8 +397,7 @@ fn decode_via_symphonia(path: &Path, track_index: usize) -> Result<Vec<f32>> {
 
     let track = audio_tracks
         .get(track_index)
-        .or_else(|| audio_tracks.first())
-        .ok_or_else(|| anyhow!("No decodable audio track found in {}", path.display()))?;
+        .ok_or_else(|| anyhow!("Audio track {} is unavailable in {}", track_index + 1, path.display()))?;
 
     let track_id = track.id;
     let sample_rate = track.codec_params.sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
