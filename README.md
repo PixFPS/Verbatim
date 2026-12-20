@@ -2,11 +2,15 @@
 
 Transcribe a recording, label the speakers, and export a transcript or subtitles. Verbatim is an open-source Windows x64 desktop app built with Rust and egui.
 
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.0/Verbatim-Setup-0.1.0-x64.exe)
+
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.0) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+
 **Local transcription is the default.** Choose a model once, then use it with local files offline. You only need an API key if you choose a provider that requires one.
 
 ## Get started
 
-1. Open [Releases](../../releases) and choose `Verbatim-Setup-0.1.0-x64.exe`. To inspect the download first, see [Verify a release](#verify-a-release).
+1. Run the Windows installer and open **Verbatim** from the Start menu.
 2. Open **Models** and download a transcription model. Try Whisper Base for a small first download. For speaker separation, also download the Speaker Diarization Pack.
 3. Drop a recording into **Add Audio** or record from your microphone or desktop audio. Choose the language, track, and whether to separate speakers.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
@@ -40,10 +44,10 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 }
 ```
 
-With the GitHub CLI, replace `OWNER/REPOSITORY` with the repository from the release URL and verify the attestation. Check the reported workflow and tag against the release you selected.
+With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.0-x64.exe --repo OWNER/REPOSITORY
+gh attestation verify .\Verbatim-Setup-0.1.0-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.0
 ```
 
 ## Build from source
