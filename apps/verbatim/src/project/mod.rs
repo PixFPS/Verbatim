@@ -91,7 +91,8 @@ impl Project {
 
     // Project metadata must not trigger reads from arbitrary paths or network shares.
     pub fn resolve_audio_path(&self, source: &str) -> Option<PathBuf> {
-        let dir = self.path.as_ref()?.parent()?.canonicalize().ok()?;
+        // A bare file name has an empty parent, which canonicalize rejects.
+        let dir = std::path::absolute(self.path.as_ref()?).ok()?.parent()?.canonicalize().ok()?;
         let sibling = |name: &str| {
             if !valid_source_name(name) {
                 return None;
@@ -141,6 +142,8 @@ impl Project {
                 project.names.push(row.speaker);
                 project.names.len() - 1
             });
+            // Same limit as opening a project, so an import always reopens.
+            anyhow::ensure!(speaker < 1000, "This transcript has more than 1000 voices");
             project.rows.push(TranscriptRow {
                 start: row.start, end: row.end, speaker, text: row.text,
                 source: row.source, needs_review: row.check, words: Vec::new(),
@@ -162,6 +165,19 @@ impl Project {
     }
 
     fn parse_project(path: &Path, content: &str) -> Result<Self> {
+        let mut project = Self::parse_project_raw(path, content)?;
+        // Every voice a line uses gets a speakers-list entry, so it can be renamed and filtered.
+        let used = project.rows.iter().map(|r| r.speaker.saturating_add(1)).max().unwrap_or(1);
+        // A damaged number must not grow the list to millions of voices.
+        anyhow::ensure!(used <= 1000, "Invalid speaker number in {}", path.display());
+        if project.names.len() < used {
+            project.names.resize(used, String::new());
+        }
+        project.expected_speakers = project.expected_speakers.max(project.names.len());
+        Ok(project)
+    }
+
+    fn parse_project_raw(path: &Path, content: &str) -> Result<Self> {
         let val: Value = serde_json::from_str(content)
             .with_context(|| format!("Invalid project JSON in {}", path.display()))?;
 
@@ -693,4 +709,34 @@ fn damaged_project_files_never_crash_open_or_export() {
         });
         assert!(result.is_ok(), "case {case} crashed on:\n{}", String::from_utf8_lossy(&bytes));
     }
+}
+
+/// Lines can name a voice the file never listed (VoiceDesk files, hand edits).
+/// Every voice in use must appear in the speakers list so it can be renamed.
+#[test]
+fn every_voice_used_by_a_line_is_listed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let vdesk = dir.path().join("call.vdesk");
+    fs::write(&vdesk, r#"{"title":"Call","names":["Ann"],"rows":[[0.0,1.0,"hi",0,"audio",false],[1.0,2.0,"yo",3,"audio",false]]}"#)?;
+    let json = dir.path().join("call.verbatim.json");
+    let mut p = Project::new_empty("Call".into());
+    p.names = vec!["Ann".into()];
+    p.rows.push(TranscriptRow { start: 0.0, end: 1.0, text: "hi".into(), speaker: 2, source: "audio".into(), needs_review: false, words: Vec::new() });
+    p.save_to(&json)?;
+    for (path, used) in [(&vdesk, 3usize), (&json, 2)] {
+        let loaded = Project::load(path)?;
+        assert!(loaded.names.len() > used, "{}: names {:?}", path.display(), loaded.names);
+        assert_eq!(loaded.names[0], "Ann");
+        assert!(loaded.expected_speakers >= loaded.names.len());
+    }
+    fs::write(&vdesk, r#"{"names":["Ann"],"rows":[[0.0,1.0,"hi",4000000000,"audio",false]]}"#)?;
+    assert!(Project::load(&vdesk).is_err());
+    // An import with too many voices is refused instead of saving a project that won't reopen.
+    let rows: Vec<String> = (0..1001)
+        .map(|i| format!(r#"{{"start":{i}.0,"end":{i}.5,"speaker":"S{i}","text":"x","check":false,"source":"audio"}}"#))
+        .collect();
+    let export = dir.path().join("many.json");
+    fs::write(&export, format!("[{}]", rows.join(",")))?;
+    assert!(Project::open_or_import(&export).is_err());
+    Ok(())
 }

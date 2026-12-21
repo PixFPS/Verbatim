@@ -45,7 +45,14 @@ fn import_custom_model(src: &std::path::Path, dest_dir: &std::path::Path) -> any
     let name = src.file_name().ok_or_else(|| anyhow::anyhow!("Choose a model file"))?;
     std::fs::create_dir_all(dest_dir)?;
     let dest = dest_dir.join(name);
-    if dest.exists() {
+    // Custom models are listed by name without extension, so same.bin and same.gguf would clash.
+    let stem = src.file_stem().map(|s| s.to_string_lossy().to_lowercase());
+    let same_name = std::fs::read_dir(dest_dir).into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) == stem
+            && p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("bin") || x.eq_ignore_ascii_case("gguf"))
+    });
+    if dest.exists() || same_name {
         anyhow::bail!(
             "A custom model named {} is already imported. Delete or rename it first.",
             name.to_string_lossy()
@@ -53,6 +60,11 @@ fn import_custom_model(src: &std::path::Path, dest_dir: &std::path::Path) -> any
     }
     let part = dest_dir.join(format!("{}.part", name.to_string_lossy()));
     let copied = std::fs::copy(src, &part).and_then(|_| {
+        // Copying keeps a read-only flag, which would block the flush below and later deletes.
+        let mut perms = std::fs::metadata(&part)?.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&part, perms)?;
         // Flushing needs write access on Windows.
         std::fs::OpenOptions::new().write(true).open(&part)?.sync_all()?;
         std::fs::rename(&part, &dest)
@@ -76,9 +88,47 @@ fn custom_model_import_never_replaces_or_leaves_partial_files() -> anyhow::Resul
     assert!(import_custom_model(&src, &dest_dir).is_err());
     assert_eq!(std::fs::read(&dest)?, vec![7u8; 4096]);
     assert!(import_custom_model(&dir.path().join("missing.bin"), &dest_dir).is_err());
+    // Same name with the other extension would list as a second "custom:my-model".
+    let gguf = dir.path().join("My-Model.gguf");
+    std::fs::write(&gguf, b"gguf")?;
+    assert!(import_custom_model(&gguf, &dest_dir).is_err());
     let names: Vec<_> = std::fs::read_dir(&dest_dir)?.flatten().map(|e| e.file_name()).collect();
     assert_eq!(names, vec![std::ffi::OsString::from("my-model.bin")]);
+    // A read-only source still imports, and the copy can be deleted later.
+    let ro = dir.path().join("locked.bin");
+    std::fs::write(&ro, b"ro")?;
+    let mut perms = std::fs::metadata(&ro)?.permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&ro, perms)?;
+    let copy = import_custom_model(&ro, &dest_dir)?;
+    assert!(!std::fs::metadata(&copy)?.permissions().readonly());
     Ok(())
+}
+
+/// Whether the default engine can run: no model chosen (the last one was
+/// deleted) is not ready, and custom models are checked on disk.
+fn default_model_ready(settings: &AppSettings) -> bool {
+    use crate::models::AsrBackend;
+    if settings.default_backend == AsrBackend::OpenAiApi {
+        return true;
+    }
+    !settings.default_model_id.is_empty()
+        && match crate::models::find_spec(&settings.default_model_id) {
+            Some(spec) => crate::models::is_model_installed(&spec),
+            None => crate::models::model_ready(settings.default_backend, &settings.default_model_id),
+        }
+}
+
+#[test]
+fn status_bar_never_calls_a_missing_model_ready() {
+    let mut s = AppSettings::default();
+    s.default_backend = crate::models::AsrBackend::WhisperCpp;
+    s.default_model_id.clear();
+    assert!(!default_model_ready(&s));
+    s.default_model_id = "custom:no-such-model-9f3a".into();
+    assert!(!default_model_ready(&s));
+    s.default_backend = crate::models::AsrBackend::OpenAiApi;
+    assert!(default_model_ready(&s));
 }
 
 /// Status text after a drop, naming what Verbatim couldn't open.
@@ -191,6 +241,24 @@ enum UpdateState {
     /// The installer has started; Verbatim is closing.
     Installing,
     Failed(String),
+}
+
+/// A download that ends without a result (its thread died) must not leave the
+/// bar on "Downloading" with no buttons; offer Try Again instead.
+fn settle_ended_download(state: &mut UpdateState) {
+    if matches!(state, UpdateState::Downloading(_)) {
+        *state = UpdateState::Failed("The download stopped unexpectedly.".into());
+    }
+}
+
+#[test]
+fn a_download_that_dies_offers_try_again() {
+    let mut state = UpdateState::Downloading(Some(0.4));
+    settle_ended_download(&mut state);
+    assert!(matches!(state, UpdateState::Failed(_)));
+    let mut ready = UpdateState::Ready(PathBuf::from("setup.exe"));
+    settle_ended_download(&mut ready);
+    assert!(matches!(ready, UpdateState::Ready(_)));
 }
 
 impl VerbatimApp {
@@ -652,7 +720,7 @@ impl VerbatimApp {
                         let before = self.workbench.project.as_ref().map(|p| (p.rows.clone(), p.names.clone()));
                         self.workbench.load_project(project, &mut self.player);
                         if let Some((rows, names)) = before {
-                            self.workbench.undo_stack.push(crate::project::EditAction::ReplaceProject {
+                            crate::ui::workbench::push_undo(&mut self.workbench.undo_stack, crate::project::EditAction::ReplaceProject {
                                 rows,
                                 names,
                                 active: self.workbench.active_speaker,
@@ -792,6 +860,8 @@ impl VerbatimApp {
             || self.reclustering.is_some()
             || self.recorder.active
             || !self.active_downloads.is_empty()
+            || self.url_import_rx.is_some()
+            || self.custom_import_rx.is_some()
     }
 
     fn poll_update_download(&mut self, ctx: &Context) {
@@ -810,6 +880,7 @@ impl VerbatimApp {
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.update_download_rx = None;
+                        settle_ended_download(&mut self.update_state);
                         break;
                     }
                 }
@@ -1143,12 +1214,8 @@ impl eframe::App for VerbatimApp {
                                 .as_ref()
                                 .map(|s| s.name)
                                 .unwrap_or(self.settings.default_model_id.as_str());
-                            let model_ready = self.settings.default_backend
-                                == crate::models::AsrBackend::OpenAiApi
-                                || model_spec
-                                    .as_ref()
-                                    .map(|s| crate::models::is_model_installed(s))
-                                    .unwrap_or(true);
+                            // No model chosen (the last one was deleted) is not ready; custom models are checked on disk.
+                            let model_ready = default_model_ready(&self.settings);
                             if model_ready {
                                 let accel = if cfg!(feature = "vulkan")
                                     && self.settings.use_gpu

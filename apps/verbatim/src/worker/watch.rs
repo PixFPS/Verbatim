@@ -51,7 +51,8 @@ impl WorkerHandle {
     }
 }
 
-fn ready(path: &Path) -> std::io::Result<bool> {
+/// Size and modification time of a finished file, or None while it is empty.
+fn ready(path: &Path) -> std::io::Result<Option<(u64, Option<std::time::SystemTime>)>> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -61,11 +62,33 @@ fn ready(path: &Path) -> std::io::Result<bool> {
         options.share_mode(1);
     }
     let metadata = options.open(path)?.metadata()?;
-    Ok(metadata.is_file() && metadata.len() > 0)
+    Ok((metadata.is_file() && metadata.len() > 0).then(|| (metadata.len(), metadata.modified().ok())))
+}
+
+/// Hash of the first, middle and last MiB: tells a touched file from a new
+/// recording of the same size without reading whole videos.
+fn content_sample(path: &Path) -> std::io::Result<u64> {
+    use std::hash::Hasher;
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 1 << 20;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut buf = Vec::new();
+    for start in [0, (len / 2).saturating_sub(CHUNK / 2), len.saturating_sub(CHUNK)] {
+        file.seek(SeekFrom::Start(start))?;
+        buf.clear();
+        (&mut file).take(CHUNK).read_to_end(&mut buf)?;
+        hasher.write(&buf);
+    }
+    Ok(hasher.finish())
 }
 
 fn monitor(rx: Receiver<notify::Result<Event>>, events: Sender<WorkerEvent>, generation: u64) {
     let mut pending = HashMap::<PathBuf, Instant>::new();
+    // What each file looked like when it was queued. Sync tools change attributes
+    // afterwards; only new content should queue the file again.
+    let mut reported = HashMap::<PathBuf, (u64, Option<std::time::SystemTime>, Option<u64>)>::new();
     let timer = tick(Duration::from_millis(250));
     loop {
         select! {
@@ -81,7 +104,7 @@ fn monitor(rx: Receiver<notify::Result<Event>>, events: Sender<WorkerEvent>, gen
                             EventKind::Create(_) | EventKind::Modify(_) => {
                                 pending.insert(path, Instant::now());
                             }
-                            EventKind::Remove(_) => { pending.remove(&path); }
+                            EventKind::Remove(_) => { pending.remove(&path); reported.remove(&path); }
                             _ => {}
                         }
                     }
@@ -92,12 +115,23 @@ fn monitor(rx: Receiver<notify::Result<Event>>, events: Sender<WorkerEvent>, gen
                     let age = changed.elapsed();
                     if age < Duration::from_secs(1) { return true; }
                     match ready(path) {
-                        Ok(true) => {
+                        Ok(Some((len, modified))) => {
+                            let sample = content_sample(path).ok();
+                            if let Some(&(l, m, s)) = reported.get(path) {
+                                // Same bytes (a touch or attribute change). Times can repeat on FAT
+                                // drives or copies that keep them, so content decides when readable.
+                                let same = match (s, sample) {
+                                    (Some(a), Some(b)) => a == b,
+                                    _ => m == modified,
+                                };
+                                if l == len && same { return false; }
+                            }
+                            reported.insert(path.clone(), (len, modified, sample));
                             let _ = events.send(WorkerEvent::FolderWatchFileDetected {
                                 generation, path: path.clone(),
                             });
                         }
-                        Ok(false) => {}
+                        Ok(None) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) if e.raw_os_error() == Some(32) => return true,
                         Err(_) if age < Duration::from_secs(5) => return true,
@@ -158,5 +192,47 @@ fn watch_waits_for_writes_and_accepts_replaced_files() -> anyhow::Result<()> {
         .evt_rx
         .recv_timeout(Duration::from_millis(1500))
         .is_err());
+    Ok(())
+}
+
+/// Sync tools (OneDrive pinning, backup flags) touch attributes after a file
+/// lands. That must not queue the same recording again; new content must.
+#[test]
+fn attribute_changes_do_not_requeue_a_watched_file() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut worker = WorkerHandle::spawn();
+    let cfg = FolderWatchConfig {
+        input_dir: dir.path().to_string_lossy().into_owned(),
+        enabled: true,
+        ..Default::default()
+    };
+    worker.configure_folder_watch(&cfg);
+    let path = dir.path().join("call.wav");
+    std::fs::write(&path, b"recording")?;
+    let detected = |e: WorkerEvent| matches!(e, WorkerEvent::FolderWatchFileDetected { path: ref p, .. } if p == &path);
+    assert!(detected(worker.evt_rx.recv_timeout(Duration::from_secs(6))?));
+    for readonly in [true, false] {
+        let mut perms = std::fs::metadata(&path)?.permissions();
+        perms.set_readonly(readonly);
+        std::fs::set_permissions(&path, perms)?;
+    }
+    // A timestamp-only touch of the same bytes.
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(10))?;
+    drop(file);
+    let again = worker.evt_rx.recv_timeout(Duration::from_millis(2500));
+    assert!(again.is_err(), "queued again after an attribute or timestamp change: {again:?}");
+    // A new recording of exactly the same size must still queue.
+    std::fs::write(&path, b"rec0rding")?;
+    assert!(detected(worker.evt_rx.recv_timeout(Duration::from_secs(6))?));
+    // Same size and the same time (FAT drives, copies that keep times): content decides.
+    let kept_time = std::fs::metadata(&path)?.modified()?;
+    std::fs::write(&path, b"rec1rding")?;
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_modified(kept_time)?;
+    drop(file);
+    assert!(detected(worker.evt_rx.recv_timeout(Duration::from_secs(6))?));
+    std::fs::write(&path, b"a new recording")?;
+    assert!(detected(worker.evt_rx.recv_timeout(Duration::from_secs(6))?));
     Ok(())
 }

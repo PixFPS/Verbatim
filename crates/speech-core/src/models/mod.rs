@@ -93,9 +93,13 @@ impl ModelSpec {
 
 /// The FFmpeg copy installed in the model folder, if both tools are present.
 pub fn managed_ffmpeg() -> Option<PathBuf> {
-    let dir = models_dir().join("tools").join("ffmpeg");
+    ffmpeg_in(&models_dir().join("tools").join("ffmpeg"))
+}
+
+fn ffmpeg_in(dir: &Path) -> Option<PathBuf> {
     let ffmpeg = dir.join("ffmpeg.exe");
-    (ffmpeg.is_file() && dir.join("ffprobe.exe").is_file()).then_some(ffmpeg)
+    // Same completeness check as models: an empty or cut-off exe is not installed.
+    (model_file_present(&ffmpeg) && model_file_present(&dir.join("ffprobe.exe"))).then_some(ffmpeg)
 }
 
 static MODELS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -473,6 +477,21 @@ pub fn is_model_installed(spec: &ModelSpec) -> bool {
 
 fn model_file_present(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.len() > 1024)
+}
+
+#[test]
+fn empty_or_cut_off_ffmpeg_is_not_installed() {
+    let dir = std::env::temp_dir().join(format!("verbatim-ffmpeg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (size, installed) in [(0usize, false), (100, false), (4096, true)] {
+        for name in ["ffmpeg.exe", "ffprobe.exe"] {
+            std::fs::write(dir.join(name), vec![0u8; size]).unwrap();
+        }
+        assert_eq!(ffmpeg_in(&dir).is_some(), installed, "{size} bytes");
+    }
+    std::fs::remove_file(dir.join("ffprobe.exe")).unwrap();
+    assert!(ffmpeg_in(&dir).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 pub fn model_primary_path(spec: &ModelSpec) -> PathBuf {

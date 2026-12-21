@@ -212,8 +212,9 @@ where
                     return Err(e);
                 }
             }
-            extract_named_files(&archive, &root.join(dir), spec.archive_files)?;
+            let unpacked = extract_named_files(&archive, &root.join(dir), spec.archive_files);
             let _ = fs::remove_file(&archive);
+            unpacked?;
         }
     }
 
@@ -299,10 +300,27 @@ pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<()> {
 /// Unpacks only entries whose file name is in `keep`, flattened into `dest`.
 /// Using the bare file name means archive paths can never escape `dest`.
 fn extract_named_files(archive: &Path, dest: &Path, keep: &[&str]) -> Result<()> {
+    let unpacked = unpack_named_files(archive, dest, keep);
+    if unpacked.is_err() {
+        // Any failure, including a bad entry midway, leaves nothing that looks installed.
+        for name in keep {
+            let _ = fs::remove_file(dest.join(name));
+        }
+    }
+    unpacked
+}
+
+fn unpack_named_files(archive: &Path, dest: &Path, keep: &[&str]) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(archive)?)
         .with_context(|| format!("Could not open {}", archive.display()))?;
     fs::create_dir_all(dest)?;
-    let mut found = 0;
+    let mut found = std::collections::HashSet::new();
+    // A failed or incomplete unpack must not leave tools that look installed.
+    let clean_up = || {
+        for name in keep {
+            let _ = fs::remove_file(dest.join(name));
+        }
+    };
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
         if entry.is_dir() {
@@ -311,7 +329,7 @@ fn extract_named_files(archive: &Path, dest: &Path, keep: &[&str]) -> Result<()>
         let Some(name) = entry.name()?.rsplit('/').next().map(str::to_string) else {
             continue;
         };
-        if !keep.contains(&name.as_str()) {
+        if !keep.contains(&name.as_str()) || found.contains(&name) {
             continue;
         }
         let target = dest.join(&name);
@@ -322,12 +340,49 @@ fn extract_named_files(archive: &Path, dest: &Path, keep: &[&str]) -> Result<()>
         });
         if let Err(e) = written.and_then(|_| fs::rename(&tmp, &target)) {
             let _ = fs::remove_file(&tmp);
+            clean_up();
             return Err(e).with_context(|| format!("Could not unpack {name}"));
         }
-        found += 1;
+        found.insert(name);
     }
-    if found != keep.len() {
+    if found.len() != keep.len() {
+        clean_up();
         return Err(anyhow!("The downloaded archive is missing expected files"));
     }
+    Ok(())
+}
+
+#[test]
+fn incomplete_archives_leave_nothing_that_looks_installed() -> Result<()> {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("verbatim-unzip-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    let make = |name: &str, entries: &[&str]| -> Result<std::path::PathBuf> {
+        let path = dir.join(name);
+        let mut zip = zip::ZipWriter::new(File::create(&path)?);
+        for entry in entries {
+            zip.start_file(*entry, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(entry.as_bytes())?;
+        }
+        zip.finish()?;
+        Ok(path)
+    };
+    let keep = ["ffmpeg.exe", "ffprobe.exe", "LICENSE"];
+    let tools = dir.join("tools");
+    // Missing LICENSE, and a repeated entry that must not count twice.
+    for (name, entries) in [
+        ("missing.zip", &["bin/ffmpeg.exe", "bin/ffprobe.exe"][..]),
+        ("repeated.zip", &["bin/ffmpeg.exe", "x/ffmpeg.exe", "LICENSE"][..]),
+    ] {
+        let archive = make(name, entries)?;
+        assert!(extract_named_files(&archive, &tools, &keep).is_err(), "{name}");
+        let left: Vec<_> = fs::read_dir(&tools)?.flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "{name} left {left:?}");
+    }
+    let good = make("good.zip", &["bin/ffmpeg.exe", "bin/ffprobe.exe", "LICENSE"])?;
+    extract_named_files(&good, &tools, &keep)?;
+    assert_eq!(fs::read_dir(&tools)?.count(), 3);
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -160,7 +160,7 @@ fn safe_file_title(raw: &str) -> Option<String> {
     let upper = title.to_ascii_uppercase();
     // Windows checks the part before the first dot, ignoring trailing spaces.
     let base = upper.split('.').next().unwrap_or("").trim_end();
-    let reserved = matches!(base, "CON" | "PRN" | "AUX" | "NUL")
+    let reserved = matches!(base, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || ((base.starts_with("COM") || base.starts_with("LPT")) && {
             // Windows 10 and Server 2022 also reserve the superscript digits ¹ ² ³.
             let mut rest = base[3..].chars();
@@ -324,7 +324,7 @@ fn http_import_saves_media_and_rejects_web_pages() {
 #[test]
 fn cleaned_titles_are_real_windows_file_names() {
     // Reserved on older Windows even where this machine accepts them.
-    for name in ["lpt³", "COM¹", "com² .x", "LPT1"] {
+    for name in ["lpt³", "COM¹", "com² .x", "LPT1", "CONIN$", "conout$.wav"] {
         let title = safe_file_title(name).unwrap();
         assert!(title.to_ascii_uppercase().split('.').next().unwrap().trim_end().ends_with('_'), "{name:?} -> {title:?}");
     }

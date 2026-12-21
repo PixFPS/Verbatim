@@ -276,10 +276,7 @@ impl WorkbenchState {
             }
         }
         if !prev.is_empty() {
-            self.undo_stack.push(EditAction::UpdateRows(prev));
-            if self.undo_stack.len() > 100 {
-                self.undo_stack.remove(0);
-            }
+            push_undo(&mut self.undo_stack, EditAction::UpdateRows(prev));
             self.redo_stack.clear();
             self.rebuild_sample_picks();
             self.save_project();
@@ -304,8 +301,7 @@ impl WorkbenchState {
         if ids.len() < 2 {
             return Some("Select 2 or more lines to merge.".to_string());
         }
-        self.undo_stack
-            .push(EditAction::ReplaceAllRows(proj.rows.clone()));
+        push_undo(&mut self.undo_stack, EditAction::ReplaceAllRows(proj.rows.clone()));
         self.redo_stack.clear();
 
         let first = ids[0];
@@ -347,7 +343,7 @@ impl WorkbenchState {
         if dup_idx == target_idx || dup_idx >= proj.names.len() || target_idx >= proj.names.len() {
             return None;
         }
-        self.undo_stack.push(EditAction::ReplaceProject {
+        push_undo(&mut self.undo_stack, EditAction::ReplaceProject {
             rows: proj.rows.clone(),
             names: proj.names.clone(),
             active: self.active_speaker,
@@ -519,7 +515,7 @@ impl WorkbenchState {
         }
         let count = changed.len();
         if count > 0 {
-            self.undo_stack.push(EditAction::UpdateRows(changed));
+            push_undo(&mut self.undo_stack, EditAction::UpdateRows(changed));
             self.redo_stack.clear();
             self.save_project();
             Some(format!("Replaced text in {count} line(s)."))
@@ -1850,6 +1846,16 @@ fn merging_speakers_keeps_selection_through_undo_redo() {
     }
 }
 
+/// Undo keeps the last 100 steps; merges copy every line, so an unlimited history keeps growing.
+pub(crate) const UNDO_LIMIT: usize = 100;
+
+pub(crate) fn push_undo(stack: &mut Vec<EditAction>, action: EditAction) {
+    stack.push(action);
+    if stack.len() > UNDO_LIMIT {
+        stack.drain(..stack.len() - UNDO_LIMIT);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2035,5 +2041,30 @@ mod tests {
                 assert!(wb.selected_rows.iter().all(|&i| i < p.rows.len()), "case {case} step {step}: stale selection (op {op})");
             }
         }
+    }
+
+    #[test]
+    fn long_sessions_keep_the_last_hundred_undo_steps() {
+        let mut wb = bench();
+        let mut states = vec![texts(&wb)];
+        for i in 0..150 {
+            if i % 2 == 0 {
+                wb.selected_rows = [0, 1].into();
+                wb.merge_selected_rows();
+                // Put a second line back so the next merge has something to join.
+                wb.project.as_mut().unwrap().rows.insert(1, row(9.0, 1, "x"));
+            } else {
+                wb.search_query = "x".into();
+                wb.replace_with = "y".into();
+                wb.replace_all_matches();
+            }
+            states.push(texts(&wb));
+        }
+        assert_eq!(wb.undo_stack.len(), UNDO_LIMIT);
+        for _ in 0..UNDO_LIMIT {
+            wb.undo().unwrap();
+        }
+        assert!(wb.undo().is_none(), "older steps are dropped");
+        assert_eq!(texts(&wb), states[150 - UNDO_LIMIT]);
     }
 }

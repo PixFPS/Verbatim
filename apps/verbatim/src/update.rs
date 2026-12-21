@@ -103,6 +103,7 @@ fn download_installer(version: &str, on_progress: impl Fn(Option<f32>)) -> Resul
     }
     let dir = std::env::temp_dir().join("Verbatim-update");
     std::fs::create_dir_all(&dir)?;
+    remove_old_installers(&dir, &name);
     let path = dir.join(&name);
     let saved = (|| -> Result<()> {
         let mut file = std::fs::File::create(&path)?;
@@ -132,6 +133,29 @@ fn download_installer(version: &str, on_progress: impl Fn(Option<f32>)) -> Resul
     Ok(path)
 }
 
+/// Each update leaves its installer in the temp folder; keep only the one being fetched.
+fn remove_old_installers(dir: &std::path::Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != keep && name.starts_with("Verbatim-Setup-") && name.ends_with("-x64.exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[test]
+fn old_update_installers_are_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Verbatim-Setup-0.1.8-x64.exe", "Verbatim-Setup-0.1.9-x64.exe", "Verbatim-Setup-0.1.10-x64.exe", "notes.txt"] {
+        std::fs::write(dir.path().join(name), b"x").unwrap();
+    }
+    remove_old_installers(dir.path(), "Verbatim-Setup-0.1.10-x64.exe");
+    let mut left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["Verbatim-Setup-0.1.10-x64.exe", "notes.txt"]);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub version: String,
@@ -140,7 +164,12 @@ pub struct UpdateInfo {
 
 /// Parses `1.2.3` or `v1.2.3`. Pre-release and build suffixes are rejected.
 fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
+    let s = s.strip_prefix('v').unwrap_or(s);
+    // Plain digits only: u64 parsing would also accept "+1".
+    if !s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let mut parts = s.split('.');
     let version = (
         parts.next()?.parse().ok()?,
         parts.next()?.parse().ok()?,
@@ -248,6 +277,8 @@ fn only_strictly_newer_releases_are_offered() {
     assert!(newer_release("v0.2.0-beta", "0.1.2").is_none());
     assert!(newer_release("v0.2", "0.1.2").is_none());
     assert!(newer_release("../../evil", "0.1.2").is_none());
+    assert!(newer_release("v+0.+1.+10", "0.1.2").is_none());
+    assert!(newer_release("v0.1.10 ", "0.1.2").is_none());
 }
 
 #[test]

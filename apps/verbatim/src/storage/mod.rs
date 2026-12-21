@@ -1,9 +1,9 @@
 use crate::models::{app_data_dir, AsrBackend};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,14 +265,58 @@ fn settings_from_json(raw: &str) -> (AppSettings, bool) {
     }
 }
 
+/// Only real damage moves the file aside; a locked or unreadable database is left alone.
+fn is_damaged(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(e, _)) if matches!(e.code, DatabaseCorrupt | NotADatabase)
+    )
+}
+
 pub struct Storage {
     conn: Connection,
 }
 
 impl Storage {
     pub fn open() -> Result<Self> {
-        let db_path = Self::db_path();
-        let conn = Connection::open(&db_path)?;
+        Self::open_at(&Self::db_path())
+    }
+
+    /// Opens the database, setting a damaged one aside (kept for recovery) and starting fresh.
+    pub fn open_at(db_path: &Path) -> Result<Self> {
+        match Self::open_raw(db_path) {
+            Ok(store) => Ok(store),
+            Err(first) if db_path.is_file() && is_damaged(&first) => {
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                let aside = db_path.with_file_name(format!(
+                    "{}.damaged-{stamp}",
+                    db_path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                std::fs::rename(db_path, &aside)
+                    .with_context(|| format!("The settings database is damaged ({first}) and could not be moved"))?;
+                for suffix in ["-wal", "-shm"] {
+                    let mut side = db_path.as_os_str().to_owned();
+                    side.push(suffix);
+                    let _ = std::fs::remove_file(side);
+                }
+                Self::open_raw(db_path)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn open_raw(db_path: &Path) -> Result<Self> {
+        let conn = Connection::open(db_path)?;
+        // Opening only reads the first page; damage further in shows up here.
+        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(check),
+            )
+            .into());
+        }
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -455,5 +499,55 @@ fn interrupted_jobs_can_be_retried_after_restart() -> Result<()> {
     assert_eq!(store.load_jobs().len(), 4);
     store.delete_job(&retry.id)?;
     assert_eq!(store.load_jobs().len(), 3);
+    Ok(())
+}
+
+/// A damaged database (cut short by a full disk or a crash) must not stop
+/// Verbatim from starting. It is kept aside and a fresh one is created.
+#[test]
+fn a_damaged_database_is_set_aside_and_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("verbatim.sqlite");
+    std::fs::write(&db, b"this is not a database, just junk left by a crash ".repeat(200))?;
+    let store = Storage::open_at(&db)?;
+    store.save_settings(&AppSettings::default())?;
+    assert_eq!(store.load_jobs().len(), 0);
+    let kept: Vec<_> = std::fs::read_dir(dir.path())?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("verbatim.sqlite.damaged-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "the damaged file is kept for recovery");
+    // A healthy database opens as it is.
+    drop(store);
+    let again = Storage::open_at(&db)?;
+    assert!(again.conn.query_row("SELECT count(*) FROM kv", [], |r| r.get::<_, i64>(0))? >= 1);
+    Ok(())
+}
+
+#[test]
+fn damage_past_the_first_page_is_caught_at_startup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("verbatim.sqlite");
+    {
+        let store = Storage::open_at(&db)?;
+        let settings = AppSettings::default();
+        for i in 0..200 {
+            let job = TranscriptionJobRecord::new(format!("job {i} {}", "x".repeat(200)), "a.wav".into(), &settings);
+            store.upsert_job(&job)?;
+        }
+        store.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    }
+    let mut bytes = std::fs::read(&db)?;
+    assert!(bytes.len() > 3 * 4096);
+    bytes[4096..8192].fill(0xFF);
+    std::fs::write(&db, bytes)?;
+    let store = Storage::open_at(&db)?;
+    store.save_settings(&AppSettings::default())?;
+    let kept = std::fs::read_dir(dir.path())?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("verbatim.sqlite.damaged-"))
+        .count();
+    assert_eq!(kept, 1);
     Ok(())
 }

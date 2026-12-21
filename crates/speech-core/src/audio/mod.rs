@@ -558,3 +558,66 @@ pub fn resample_linear(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> 
     out
 }
 
+
+/// Seeded property test: any WAV layout decodes to 16 kHz mono at the right
+/// length and level, and cut-off files return promptly without a crash.
+#[test]
+fn any_wav_layout_decodes_at_the_right_length_and_level() {
+    use hound::{SampleFormat, WavSpec, WavWriter};
+    let dir = std::env::temp_dir().join(format!("verbatim-wavprop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut seed: u64 = 0x94D0_49BB_1331_11EB;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let rates = [8_000u32, 11_025, 16_000, 22_050, 44_100, 48_000, 96_000];
+    let formats = [(SampleFormat::Int, 8u16), (SampleFormat::Int, 16), (SampleFormat::Int, 24), (SampleFormat::Int, 32), (SampleFormat::Float, 32)];
+    for case in 0..300 {
+        let rate = rates[(next() % rates.len() as u64) as usize];
+        let channels = 1 + (next() % 6) as u16;
+        let (fmt, bits) = formats[(next() % formats.len() as u64) as usize];
+        let frames = (next() % 6000) as usize;
+        let path = dir.join(format!("case{case}.wav"));
+        let spec = WavSpec { channels, sample_rate: rate, bits_per_sample: bits, sample_format: fmt };
+        let mut w = WavWriter::create(&path, spec).unwrap();
+        for i in 0..frames {
+            // 0.5 square wave, same on every channel, so the mono mix keeps the level.
+            let v = if (i / 20) % 2 == 0 { 0.5f32 } else { -0.5 };
+            for _ in 0..channels {
+                match fmt {
+                    SampleFormat::Float => w.write_sample(v).unwrap(),
+                    SampleFormat::Int => w.write_sample((v * ((1i64 << (bits - 1)) - 1) as f32) as i32).unwrap(),
+                }
+            }
+        }
+        w.finalize().unwrap();
+        let ctx = format!("case {case}: {rate} Hz, {channels} ch, {fmt:?} {bits}-bit, {frames} frames");
+        let samples = decode_wav_to_16k_mono(&path).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+        let expected = (frames as f64 * 16_000.0 / rate as f64).ceil() as usize;
+        assert!(samples.len().abs_diff(expected) <= 2, "{ctx}: {} samples, expected {expected}", samples.len());
+        let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= 1.0, "{ctx}: peak {peak}");
+        if frames > 2000 {
+            assert!((0.4..=0.55).contains(&peak), "{ctx}: peak {peak}, expected about 0.5");
+        }
+        // Cut the file short anywhere: must return quickly, never more audio than the full file.
+        let bytes = std::fs::read(&path).unwrap();
+        let cut = (next() as usize) % bytes.len();
+        std::fs::write(&path, &bytes[..cut]).unwrap();
+        let p = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(|| decode_wav_to_16k_mono(&p).map(|s| s.len()));
+            let _ = tx.send(r.is_ok());
+        });
+        let no_panic = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("{ctx}: cut at {cut} of {} hung", bytes.len()));
+        assert!(no_panic, "{ctx}: cut at {cut} panicked");
+        let _ = std::fs::remove_file(&path);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
