@@ -32,7 +32,7 @@
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
 
-The installer contains no model weights. The Windows build uses Vulkan and needs the Vulkan loader, DirectML and the Microsoft Visual C++ x64 runtime. A current graphics driver is recommended. Some URL imports use yt-dlp.
+The installer contains no model weights. When copying the executable manually, keep the matching DirectML.dll beside it. The Windows build uses Vulkan and needs the Vulkan loader, DirectML and the Microsoft Visual C++ x64 runtime. A current graphics driver is recommended. Some URL imports use yt-dlp.
 
 ## Video and multiple audio tracks
 
@@ -41,6 +41,10 @@ Verbatim transcribes the audio from audio and video files. Its built-in decoder 
 You need FFmpeg for Opus audio (used by most WebM and YouTube downloads), AC3, E-AC3 and DTS audio (common in film and TV rips), and other containers such as AVI and WMV. Download it during setup or later from **Models → Video Support**. Verbatim checks the download against a pinned SHA-256 hash, then keeps only `ffmpeg.exe`, `ffprobe.exe` and the license. You can also point **Settings** to your own copy.
 
 **Audio Tracks** shows one numbered checkbox per audio track. Hover over a number for details. Check only the tracks you want to transcribe. In a batch, use **File** to review each recording. Verbatim starts with the file's default audio track and remembers your last selection for recordings with the same track count and language order.
+
+**Settings** controls GPU acceleration, CPU threads and voice separation. GPU is enabled by default. Whisper uses Vulkan. Local ONNX models request DirectML on Windows and fall back to CPU when needed. The default CPU budget is half the logical processors, capped at 12. You can raise it to the full processor count.
+
+When **Separate Speakers** is selected, **Fast** labels speakers and flags uncertain overlap. **Detailed** also isolates overlapping pairs of voices and transcribes them locally. Choose the mode in the transcription dialog or save a default in Settings. Install the optional SepFormer model under **Models → Speaker Identification** for Detailed. It is checked against a pinned SHA-256 digest. Cloud transcription supports Fast only. The mic stays separate. Review the highlighted words because isolation and speaker assignment can be imperfect. If both outputs are identical or one voice is missing, the original transcription is kept.
 
 Use **Mic Track** to label one checked track with your name. Unchecking that track clears the mic assignment. Verbatim transcribes each checked track once, keeps its audio separate, and shows all selected lines in time order in **Review**. If you select several non-mic tracks, speaker identification runs independently on each.
 

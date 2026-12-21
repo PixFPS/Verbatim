@@ -23,6 +23,7 @@ pub struct NewTranscriptionDialog {
     pub language: String,
     pub translate: bool,
     pub diarize: bool,
+    pub separation: crate::compute::Separation,
     pub speaker_count: usize,
     pub use_vad: bool,
     pub initial_prompt: String,
@@ -55,6 +56,7 @@ impl NewTranscriptionDialog {
             language: settings.default_language.clone(),
             translate: false,
             diarize: settings.diarize_by_default,
+            separation: settings.separation,
             speaker_count: 0,
             use_vad: settings.use_vad_by_default,
             initial_prompt: settings.default_initial_prompt.clone(),
@@ -87,6 +89,14 @@ impl NewTranscriptionDialog {
             }
             if file.needs_ffmpeg() {
                 return Some(format!("{prefix}A selected track requires FFmpeg. Download it in Models → Video Support."));
+            }
+        }
+        if self.diarize && self.separation == crate::compute::Separation::Detailed {
+            if self.backend == AsrBackend::OpenAiApi {
+                return Some("Detailed separation requires local transcription. Choose Fast or a local model.".into());
+            }
+            if !crate::models::resolve_separator().is_file() {
+                return Some("Download Detailed voice separation in Models → Speaker Identification.".into());
             }
         }
         if !model_ready(self.backend, &self.model_id) {
@@ -227,6 +237,11 @@ impl NewTranscriptionDialog {
                                 });
                                 ui.end_row();
 
+                                if self.diarize {
+                                    ui.label(semibold("Voice Separation"));
+                                    super::settings_view::separation_picker(ui, &mut self.separation);
+                                    ui.end_row();
+                                }
                                 ui.label(semibold("Initial Prompt"));
                                 ui.add_sized(
                                     [340.0, 32.0],
@@ -271,6 +286,7 @@ impl NewTranscriptionDialog {
                             job.language = self.language.clone();
                             job.task_translate = self.translate;
                             job.diarize = self.diarize;
+                            job.separation = self.separation;
                             job.speaker_count = self.speaker_count;
                             self.tracks[idx].apply(&mut job);
                             job.mic_label = self.mic_label.clone();

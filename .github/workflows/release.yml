@@ -50,6 +50,7 @@ jobs:
           path: |
             dist/Verbatim-Setup-*-x64.exe
             dist/Verbatim.exe
+            dist/DirectML.dll
             dist/SHA256SUMS
 
   publish:
@@ -72,7 +73,8 @@ jobs:
           subject-path: |
             Verbatim-Setup-*-x64.exe
             Verbatim.exe
+            DirectML.dll
       - name: Publish only checked files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Verbatim-Setup-*-x64.exe Verbatim.exe SHA256SUMS
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Verbatim-Setup-*-x64.exe Verbatim.exe DirectML.dll SHA256SUMS

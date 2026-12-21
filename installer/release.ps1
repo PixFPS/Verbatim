@@ -36,7 +36,7 @@ foreach ($path in $tracked) {
     Assert-PublicFile $path
 }
 $payload = @(Get-Content installer\Verbatim.iss | Where-Object { $_ -match '^Source:' })
-$expected = @('..\dist\{#MyAppExeName}', '..\assets\verbatim.ico', '..\LICENSE', '..\assets\fonts\OFL.txt', '..\THIRD-PARTY-NOTICES')
+$expected = @('..\dist\{#MyAppExeName}', '..\dist\DirectML.dll', '..\assets\verbatim.ico', '..\LICENSE', '..\assets\fonts\OFL.txt', '..\THIRD-PARTY-NOTICES')
 if ($payload.Count -ne $expected.Count) { throw 'Unexpected installer file count.' }
 foreach ($entry in $expected) {
     if ($payload -cnotcontains ('Source: "' + $entry + '"; DestDir: "{app}"; Flags: ignoreversion')) {
@@ -61,13 +61,15 @@ $exe = Join-Path $env:CARGO_TARGET_DIR 'release\verbatim.exe'
 Assert-PublicFile $exe
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 Copy-Item -LiteralPath $exe -Destination dist\Verbatim.exe -Force
+[IO.File]::Copy((Join-Path $env:CARGO_TARGET_DIR 'release\DirectML.dll'), (Join-Path $PWD 'dist\DirectML.dll'), $true)
+Assert-PublicFile 'dist\DirectML.dll'
 & $Compiler installer\Verbatim.iss
 if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
 $version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $setup = "dist\Verbatim-Setup-$version-x64.exe"
 Assert-PublicFile $setup
-Get-FileHash -Algorithm SHA256 -LiteralPath 'dist\Verbatim.exe', $setup
-$releaseFiles = @('dist\Verbatim.exe', $setup)
+Get-FileHash -Algorithm SHA256 -LiteralPath 'dist\Verbatim.exe', 'dist\DirectML.dll', $setup
+$releaseFiles = @('dist\Verbatim.exe', 'dist\DirectML.dll', $setup)
 $releaseFiles | ForEach-Object {
     $digest = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
     "$digest  $([IO.Path]::GetFileName($_))"

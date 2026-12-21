@@ -27,6 +27,7 @@ pub enum WorkerCommand {
         project: Project,
         new_speaker_count: usize,
         threads: usize,
+        gpu: bool,
     },
     DownloadModel {
         model_id: String,
@@ -291,10 +292,11 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                 project,
                 new_speaker_count,
                 threads,
+                gpu,
             } => {
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    match execute_recluster(project, new_speaker_count, threads) {
+                    match execute_recluster(project, new_speaker_count, threads, gpu) {
                         Ok((updated, msg)) => {
                             let _ = evt.send(WorkerEvent::ReclusterFinished {
                                 project: updated,
@@ -521,10 +523,16 @@ fn execute_transcription_job(
             } else {
                 job.speaker_count
             };
-            let (spans, cache) = diarize_audio(&samples, count, settings.cpu_threads, cancel.clone(),
-                |p, s| progress(0.65 + p * 0.35, s))?;
+            let detailed = job.separation == crate::compute::Separation::Detailed;
+            let (spans, cache) = diarize_audio(&samples, count, settings.cpu_threads, settings.use_gpu, cancel.clone(),
+                |p, s| progress(0.65 + p * if detailed {0.15} else {0.35}, s))?;
+            if detailed {
+                let repairs = crate::separation::refine(&samples, &spans, &cfg, cancel.clone(),
+                    |p,s| progress(0.80 + 0.2 * p,s))?;
+                std::fs::write(project_folder.join(format!("{source}.overlap.json")),serde_json::to_vec(&repairs)?)?;
+            }
             std::fs::write(cache_path(&project_folder, source), serde_json::to_vec(&cache)?)?;
-            group_words_with_speakers(&words, source, Some(&spans), 0)
+            crate::separation::rows(&project_folder, source, &words, &spans, 0)?
         } else {
             out.segments.into_iter().map(|s| TranscriptRow {
                 start: s.start, end: s.end, text: s.text, speaker: 0,
@@ -586,6 +594,7 @@ fn recluster_tracks(
     dir: &Path,
     count: usize,
     threads: usize,
+    gpu: bool,
 ) -> Result<(Project, String)> {
     let old_rows = std::mem::take(&mut project.rows);
     let old_names = std::mem::take(&mut project.names);
@@ -610,12 +619,12 @@ fn recluster_tracks(
                 let path = project.resolve_audio_path(&source)
                     .ok_or_else(|| anyhow!("Could not find audio for track {number}"))?;
                 let samples = crate::audio::decode_wav_to_16k_mono(&path)?;
-                let (spans, cache) = diarize_audio(&samples, count, threads,
+                let (spans, cache) = diarize_audio(&samples, count, threads, gpu,
                     Arc::new(AtomicBool::new(false)), |_, _| {})?;
                 std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
                 spans
             };
-            group_words_with_speakers(&words, &source, Some(&spans), 0)
+            crate::separation::rows(dir, &source, &words, &spans, 0)?
         };
         let offset = project.names.len();
         append_track(&mut project, &source, "", rows);
@@ -641,6 +650,7 @@ fn execute_recluster(
     mut project: Project,
     new_speaker_count: usize,
     threads: usize,
+    gpu: bool,
 ) -> Result<(Project, String)> {
     let dir = project
         .path
@@ -650,7 +660,7 @@ fn execute_recluster(
         .to_path_buf();
 
     if !project.numbered_tracks().is_empty() {
-        return recluster_tracks(project, &dir, new_speaker_count, threads);
+        return recluster_tracks(project, &dir, new_speaker_count, threads, gpu);
     }
     if project.audio_sources.len() == 1 && project.audio_sources.contains_key("mic") {
         return Ok((project, "The microphone is already labeled as one speaker.".into()));
@@ -685,6 +695,7 @@ fn execute_recluster(
             &samples,
             call_speakers,
             threads,
+            gpu,
             Arc::new(AtomicBool::new(false)),
             |_, _| {},
         )?;
@@ -728,7 +739,7 @@ fn execute_recluster(
         "audio"
     };
     let offset = if has_mic { 1 } else { 0 };
-    let mut rows = group_words_with_speakers(&words, primary_src, Some(&spans), offset);
+    let mut rows = crate::separation::rows(&dir, primary_src, &words, &spans, offset)?;
 
     if dir.join("mic.words.json").exists() {
         let mw: Vec<WordTiming> =

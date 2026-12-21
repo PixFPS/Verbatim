@@ -37,6 +37,7 @@ Name: "updatecheck"; Description: "Check for updates when Verbatim starts"; Grou
 ; Keep the payload explicit. Never include a directory or wildcard.
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\DirectML.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\verbatim.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion

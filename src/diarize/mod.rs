@@ -42,6 +42,7 @@ pub fn diarize_audio<F>(
     audio_16k: &[f32],
     num_speakers: usize, // 0 = auto-detect via cosine threshold
     threads: usize,
+    gpu: bool,
     cancel: Arc<AtomicBool>,
     mut on_progress: F,
 ) -> Result<(Vec<SpeakerSpan>, DiarizeCache)>
@@ -55,7 +56,7 @@ where
     })?;
 
     on_progress(0.02, "Loading Pyannote segmentation model...");
-    let mut seg_session = create_ort_session(&seg_path, threads.clamp(1, 8))?;
+    let mut seg_session = create_ort_session(&seg_path, threads, gpu)?;
 
     let (sample_rate, window_size, window_shift, receptive_field_size, receptive_field_shift, num_local_speakers, powerset_max_classes, num_classes) = {
         let meta = seg_session.metadata()?;
@@ -186,7 +187,7 @@ where
 
     // Extract speaker embeddings via WeSpeaker ResNet34-LM (`voice.onnx`)
     on_progress(0.48, "Loading speaker embedding model...");
-    let mut emb_session = create_ort_session(&emb_path, threads.clamp(1, 8))?;
+    let mut emb_session = create_ort_session(&emb_path, threads, gpu)?;
 
     let mel_fb = build_mel_filterbank(80, 512, sample_rate as f32, 20.0, 7600.0);
     let mut fft_planner = FftPlanner::<f32>::new();

@@ -48,6 +48,8 @@ pub struct TranscriptionJobRecord {
     pub language: String,
     pub task_translate: bool,
     pub diarize: bool,
+    #[serde(default)]
+    pub separation: crate::compute::Separation,
     pub speaker_count: usize, // 0 = auto
     #[serde(alias = "audio_track", deserialize_with = "read_tracks")]
     pub audio_tracks: Vec<usize>,
@@ -93,6 +95,7 @@ impl TranscriptionJobRecord {
             language: settings.default_language.clone(),
             task_translate: false,
             diarize: settings.diarize_by_default,
+            separation: settings.separation,
             speaker_count: 0,
             audio_tracks: vec![0],
             mic_track: None,
@@ -163,6 +166,8 @@ pub struct AppSettings {
     pub track_selections: std::collections::HashMap<String, TrackSelection>,
     pub use_gpu: bool,
     pub cpu_threads: usize,
+    #[serde(default)]
+    pub separation: crate::compute::Separation,
     pub use_vad_by_default: bool,
     pub diarize_by_default: bool,
     pub word_timestamps: bool,
@@ -183,9 +188,7 @@ fn default_true() -> bool {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 12))
-            .unwrap_or(4);
+        let threads = crate::compute::default_threads();
         Self {
             default_backend: AsrBackend::WhisperCpp,
             default_model_id: "whisper-large-v3-turbo".to_string(),
@@ -195,6 +198,7 @@ impl Default for AppSettings {
             track_selections: Default::default(),
             use_gpu: true,
             cpu_threads: threads,
+            separation: Default::default(),
             use_vad_by_default: true,
             diarize_by_default: false,
             word_timestamps: true,

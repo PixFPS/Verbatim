@@ -3,31 +3,9 @@ pub mod download;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
-static ORT_ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
-
-pub fn ort_env() -> anyhow::Result<&'static ort::environment::Environment> {
-    if let Some(env) = ORT_ENV.get() {
-        return Ok(env);
-    }
-    let env = ort::init()
-        .with_name("verbatim")
-        .with_telemetry(false)
-        .build()
-        .map_err(|e| anyhow::anyhow!("Failed to initialize ONNX Runtime: {e}"))?;
-    let _ = ORT_ENV.set(env);
-    Ok(ORT_ENV.get().unwrap())
-}
-
-pub fn create_ort_session(path: &Path, threads: usize) -> anyhow::Result<ort::session::Session> {
-    let env = ort_env()?;
-    ort::session::Session::builder(env)
-        .map_err(|e| anyhow::anyhow!("ONNX session builder error: {e}"))?
-        .with_intra_threads(threads.clamp(1, 16))
-        .map_err(|e| anyhow::anyhow!("ONNX thread configuration error: {e}"))?
-        .commit_from_file(path)
-        .map_err(|e| anyhow::anyhow!("Failed to load ONNX model {}: {e}", path.display()))
+pub fn create_ort_session(path: &Path, threads: usize, gpu: bool) -> anyhow::Result<crate::compute::Session> {
+    crate::compute::Session::new(path, threads, gpu)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +82,7 @@ pub struct ModelSpec {
 pub const FFMPEG_ID: &str = "ffmpeg";
 pub const RECOMMENDED_ASR_ID: &str = "whisper-large-v3-turbo-q5";
 pub const DIARIZATION_ID: &str = "diarize-pyannote-wespeaker";
+pub const SEPARATION_ID: &str = "sepformer-whamr";
 pub const SILERO_ID: &str = "silero-vad-v5";
 pub const REQUIRED_MODEL_IDS: [&str; 2] = [DIARIZATION_ID, SILERO_ID];
 
@@ -389,7 +368,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             category: ModelCategory::Diarization,
             backend: None,
             size_mb: 32,
-            description: "Separates voices in multi-speaker recordings with overlap detection and Review flags.",
+            description: "Labels speakers and flags overlapping speech for review. Install SepFormer for Detailed separation.",
             languages: "Language Agnostic",
             speed_hint: "Local ONNX models",
             files: &[
@@ -402,6 +381,24 @@ pub fn catalog() -> Vec<ModelSpec> {
                     url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
                 },
             ],
+            archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
+        },
+
+        ModelSpec {
+            id: SEPARATION_ID,
+            name: "Detailed voice separation (SepFormer)",
+            category: ModelCategory::Diarization,
+            backend: None,
+            size_mb: 106,
+            description: "Optional. Isolate overlapping voices for separate transcription in Detailed mode.",
+            languages: "Language Agnostic",
+            speed_hint: "Local ONNX model",
+            files: &[ModelFileSpec {
+                relative_path: "diarize/sepformer.onnx",
+                url: "https://huggingface.co/codebucketsolutions/sepformer-whamr16k-onnx/resolve/main/sepformer.onnx",
+            }],
             archive_extract_dir: None,
             archive_sha256: None,
             archive_files: &[],
@@ -523,7 +520,7 @@ fn only_speaker_and_voice_detection_models_are_protected() {
     for model in catalog() {
         assert_eq!(
             model.is_required(),
-            matches!(model.category, ModelCategory::Diarization | ModelCategory::Vad),
+            matches!(model.id, DIARIZATION_ID | SILERO_ID),
             "{}",
             model.id
         );
@@ -577,4 +574,8 @@ pub fn list_custom_ggml_models() -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+pub fn resolve_separator() -> PathBuf {
+    models_dir().join("diarize/sepformer.onnx")
 }

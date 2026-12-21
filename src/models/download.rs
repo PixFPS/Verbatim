@@ -158,6 +158,12 @@ where
             let _ = fs::remove_file(&tmp);
             return Err(anyhow!("Incomplete model download"));
         }
+        if spec.id == super::SEPARATION_ID {
+            if let Err(e) = verify_sha256(&tmp, "759a0326c99b6fc695bebb7ac9c8037c3d15d44ecf277c07d8d6edfb44db0084") {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
         fs::rename(&tmp, &target)?;
 
         let elapsed = started.elapsed().as_secs_f64().max(0.001);

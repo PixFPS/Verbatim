@@ -26,13 +26,14 @@ pub fn detect_speech_chunks(
     max_chunk_secs: f64,
     min_silence_ms: u64,
     speech_pad_ms: u64,
+    cfg: &crate::engines::TranscriptionConfig,
 ) -> Vec<SpeechChunk> {
     if audio.is_empty() {
         return Vec::new();
     }
 
     let raw_spans = if let Some(model_path) = resolve_silero_vad() {
-        run_silero_vad(audio, &model_path, min_silence_ms, speech_pad_ms)
+        run_silero_vad(audio, &model_path, min_silence_ms, speech_pad_ms, cfg)
             .unwrap_or_else(|_| run_energy_vad(audio, min_silence_ms, speech_pad_ms))
     } else {
         run_energy_vad(audio, min_silence_ms, speech_pad_ms)
@@ -53,8 +54,9 @@ fn run_silero_vad(
     model_path: &std::path::Path,
     min_silence_ms: u64,
     speech_pad_ms: u64,
+    cfg: &crate::engines::TranscriptionConfig,
 ) -> anyhow::Result<Vec<SpeechChunk>> {
-    let mut session = create_ort_session(model_path, 2)?;
+    let mut session = create_ort_session(model_path, cfg.cpu_threads, cfg.use_gpu)?;
 
     let window = 512usize; // 32 ms at 16 kHz
     let context_len = 64usize;

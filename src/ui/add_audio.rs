@@ -306,10 +306,14 @@ pub fn show_add_audio_view(
                                             ui.label(job);
                                             let hw = if cfg!(feature = "vulkan") && settings.use_gpu
                                             {
-                                                "Whisper.cpp · Vulkan GPU Active".to_string()
+                                                match settings.default_backend {
+                                                    crate::models::AsrBackend::WhisperCpp => "Whisper.cpp · Vulkan enabled".to_string(),
+                                                    crate::models::AsrBackend::OpenAiApi => "Cloud transcription".to_string(),
+                                                    _ => "ONNX · DirectML enabled".to_string(),
+                                                }
                                             } else {
                                                 format!(
-                                                    "Whisper.cpp · {} CPU Threads",
+                                                    "{} CPU Threads",
                                                     settings.cpu_threads
                                                 )
                                             };

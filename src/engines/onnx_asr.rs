@@ -6,7 +6,7 @@ use crate::models::create_ort_session;
 use crate::project::WordTiming;
 use anyhow::{anyhow, Context, Result};
 use ndarray::{Array1, Array2, Array3, ArrayD, IxDyn};
-use ort::session::Session;
+use crate::compute::Session;
 use ort::value::TensorRef;
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::collections::HashMap;
@@ -28,12 +28,12 @@ where
     F: FnMut(f32, &str),
 {
     on_progress(0.03, &format!("Loading {model_name}..."));
-    let threads = cfg.cpu_threads.clamp(1, 16);
+    let threads = cfg.cpu_threads;
 
-    let mut preprocess = create_ort_session(&model_dir.join("preprocess.onnx"), threads)?;
-    let mut encode = create_ort_session(&model_dir.join("encode.int8.onnx"), threads)?;
-    let mut uncached = create_ort_session(&model_dir.join("uncached_decode.int8.onnx"), threads)?;
-    let mut cached = create_ort_session(&model_dir.join("cached_decode.int8.onnx"), threads)?;
+    let mut preprocess = create_ort_session(&model_dir.join("preprocess.onnx"), threads, cfg.use_gpu)?;
+    let mut encode = create_ort_session(&model_dir.join("encode.int8.onnx"), threads, cfg.use_gpu)?;
+    let mut uncached = create_ort_session(&model_dir.join("uncached_decode.int8.onnx"), threads, cfg.use_gpu)?;
+    let mut cached = create_ort_session(&model_dir.join("cached_decode.int8.onnx"), threads, cfg.use_gpu)?;
 
     let vocab_vec = load_vocab_txt(&model_dir.join("tokens.txt"))?;
     let vocab: HashMap<i64, String> = vocab_vec
@@ -43,7 +43,7 @@ where
         .collect();
 
     on_progress(0.08, "Segmenting speech with VAD...");
-    let chunks = detect_speech_chunks(audio_16k, 20.0, 400, 200);
+    let chunks = detect_speech_chunks(audio_16k, 20.0, 400, 200, cfg);
     let mut segments = Vec::new();
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -234,10 +234,10 @@ where
     F: FnMut(f32, &str),
 {
     on_progress(0.03, &format!("Loading {model_name}..."));
-    let threads = cfg.cpu_threads.clamp(1, 16);
+    let threads = cfg.cpu_threads;
 
-    let mut encoder = create_ort_session(&model_dir.join("encoder-model.int8.onnx"), threads)?;
-    let mut decoder_joint = create_ort_session(&model_dir.join("decoder_joint-model.int8.onnx"), threads)?;
+    let mut encoder = create_ort_session(&model_dir.join("encoder-model.int8.onnx"), threads, cfg.use_gpu)?;
+    let mut decoder_joint = create_ort_session(&model_dir.join("decoder_joint-model.int8.onnx"), threads, cfg.use_gpu)?;
 
     let vocab = load_vocab_txt(&model_dir.join("vocab.txt"))?;
     let blank_id = (vocab.len().saturating_sub(1)) as i32;
@@ -245,7 +245,7 @@ where
     let durations: [usize; 5] = [0, 1, 2, 3, 4];
 
     on_progress(0.08, "Detecting speech chunks...");
-    let chunks = detect_speech_chunks(audio_16k, 30.0, 450, 250);
+    let chunks = detect_speech_chunks(audio_16k, 30.0, 450, 250, cfg);
     let mut segments = Vec::new();
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -274,6 +274,8 @@ where
             "audio_signal" => TensorRef::from_array_view(&feat_3d)?,
             "length" => TensorRef::from_array_view(&len_arr)?
         ])?;
+        let device = if encoder.uses_gpu() { "DirectML" } else { "CPU" };
+        on_progress(pct, &format!("Parakeet · {device} encoder · {}/{}", idx + 1, chunks.len()));
         let (enc_shape, enc_data) = enc_out[0].try_extract_tensor::<f32>()?;
         // enc_shape: (1, D, T_enc)
         let enc_dim = enc_shape[1] as usize;

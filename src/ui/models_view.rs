@@ -40,7 +40,7 @@ pub fn show_models_view(
         let gpu_active = settings.use_gpu && cfg!(feature = "vulkan");
         let gpu_label = if cfg!(feature = "vulkan") {
             if settings.use_gpu {
-                "Vulkan GPU Active"
+                "GPU enabled"
             } else {
                 "CPU Mode"
             }
@@ -83,7 +83,7 @@ pub fn show_models_view(
         ));
     } else {
         ui.label(muted(
-            "Whisper models accelerate on Vulkan GPU; Moonshine, Parakeet, Diarization, and Silero VAD run locally via ONNX Runtime. FFmpeg reads audio formats the built-in decoder can't.",
+            "Whisper uses Vulkan. ONNX models use DirectML on Windows when enabled, with CPU fallback. FFmpeg reads audio formats the built-in decoder can't.",
         ));
     }
     ui.add_space(14.0);

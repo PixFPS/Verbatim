@@ -1275,6 +1275,7 @@ impl eframe::App for VerbatimApp {
                     project: proj,
                     new_speaker_count: new_count,
                     threads: self.settings.cpu_threads,
+                    gpu: self.settings.use_gpu,
                 });
             }
         }

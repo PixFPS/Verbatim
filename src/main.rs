@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod compute;
 mod diarize;
 mod engines;
 mod models;
 mod paint;
 mod project;
 mod storage;
+mod separation;
 mod theme;
 mod ui;
 mod update;

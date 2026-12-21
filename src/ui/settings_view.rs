@@ -84,7 +84,7 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                             if ui
                                 .checkbox(
                                     &mut settings.use_gpu,
-                                    "Use Vulkan GPU for Whisper inference (recommended)",
+                                    "Use GPU for Whisper (Vulkan) and ONNX models (DirectML)",
                                 )
                                 .changed()
                             {
@@ -94,11 +94,15 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
 
                             ui.label(semibold("CPU Threads"));
                             if ui
-                                .add(egui::Slider::new(&mut settings.cpu_threads, 1..=24))
+                                .add(egui::Slider::new(&mut settings.cpu_threads, 1..=crate::compute::max_threads()))
                                 .changed()
                             {
                                 changed = true;
                             }
+                            ui.end_row();
+
+                            ui.label(semibold("Voice Separation"));
+                            changed |= separation_picker(ui, &mut settings.separation);
                             ui.end_row();
 
                             ui.label(semibold("Processing Defaults"));
@@ -409,4 +413,16 @@ fn section_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
             ui.add_space(10.0);
             add_contents(ui);
         });
+}
+
+pub fn separation_picker(ui: &mut Ui, mode: &mut crate::compute::Separation) -> bool {
+    use crate::compute::Separation;
+    let before = *mode;
+    ui.horizontal(|ui| {
+        ui.selectable_value(mode, Separation::Fast, "Fast")
+            .on_hover_text("Label speakers and flag overlapping speech for review.");
+        ui.selectable_value(mode, Separation::Detailed, "Detailed")
+            .on_hover_text("With Separate Speakers on, isolate overlapping voices and transcribe both locally.");
+    });
+    before != *mode
 }
