@@ -35,5 +35,6 @@ jobs:
           $env:VULKAN_SDK = 'C:\VulkanSDK\1.4.370.0'
           $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
           $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
+          $env:CMAKE_GENERATOR = 'Ninja'
           cargo test --release --locked --workspace
           if ($LASTEXITCODE) { throw 'Tests failed' }

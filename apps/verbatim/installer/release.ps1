@@ -74,12 +74,14 @@ New-Item -ItemType Directory -Force -Path dist | Out-Null
 Copy-Item -LiteralPath $exe -Destination dist\Verbatim.exe -Force
 [IO.File]::Copy((Join-Path $env:CARGO_TARGET_DIR 'release\DirectML.dll'), (Join-Path $PWD 'dist\DirectML.dll'), $true)
 # DirectML.dll is Microsoft's binary, not built here, and its locale table ("hr-HR sk-SK ...")
-# looks like an API key to the text scan. Check that Microsoft signed it instead.
+# looks like an API key to the text scan. Pin the exact runtime that ort 2.0.0-rc.15 ships
+# (DirectML 1.15.4, Microsoft-signed). Update the hash only together with ort.
 $dml = Get-Item -Force -LiteralPath 'dist\DirectML.dll'
-$signature = Get-AuthenticodeSignature -LiteralPath $dml.FullName
-if (($dml.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dml.Length -eq 0 -or $dml.Length -gt 160MB -or
-    $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
-    throw 'dist\DirectML.dll is not the Microsoft-signed DirectML runtime.'
+$dmlHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dml.FullName).Hash
+if (($dml.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    $dmlHash -ne '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1') {
+    $signature = Get-AuthenticodeSignature -LiteralPath $dml.FullName
+    throw "dist\DirectML.dll is not the pinned DirectML runtime (SHA-256 $dmlHash, $($dml.Length) bytes, signature $($signature.Status): $($signature.SignerCertificate.Subject))."
 }
 & $Compiler installer\Verbatim.iss
 if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
