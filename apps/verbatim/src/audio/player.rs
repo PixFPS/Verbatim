@@ -203,9 +203,11 @@ fn read_audio_slice(
     let sr = crate::audio::TARGET_SAMPLE_RATE;
     let start_idx = ((start_secs * sr as f64) as usize).min(all.len());
     let max_len = (limit_secs * sr as f64) as usize;
+    // A line edited to end before it starts must not panic the UI thread.
     let end_idx = ((end_secs * sr as f64) as usize)
         .min(all.len())
-        .min(start_idx.saturating_add(max_len));
+        .min(start_idx.saturating_add(max_len))
+        .max(start_idx);
     Ok((all[start_idx..end_idx].to_vec(), 1, sr))
 }
 
@@ -239,4 +241,19 @@ mod tests {
             assert!((peak - 0.5).abs() < 0.02, "{bits}-bit peak {peak}");
         }
     }
+}
+
+#[test]
+fn a_line_ending_before_it_starts_plays_nothing_instead_of_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.flac");
+    // Not decodable either way; the slice math must not panic before or after decoding.
+    std::fs::write(&path, b"not audio").unwrap();
+    let _ = read_audio_slice(&path, 5.0, 1.0, 20.0);
+    let wav = dir.path().join("clip.wav");
+    crate::audio::write_wav_16k(&wav, &vec![0.1; 16000 * 3]).unwrap();
+    let mp3ish = dir.path().join("clip.ogg");
+    std::fs::copy(&wav, &mp3ish).unwrap(); // decodes through the fallback path
+    let (s, _, _) = read_audio_slice(&mp3ish, 2.5, 1.0, 20.0).unwrap();
+    assert!(s.is_empty());
 }

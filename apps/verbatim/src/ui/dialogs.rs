@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub struct NewTranscriptionDialog {
     pub open: bool,
     pub files: Vec<PathBuf>,
+    pub download: Option<crate::url_import::Download>,
     pub title: String,
     tracks: Vec<FileTracks>,
     current_file: usize,
@@ -47,6 +48,7 @@ impl NewTranscriptionDialog {
         Self {
             open: true,
             files,
+            download: None,
             title,
             tracks,
             current_file: 0,

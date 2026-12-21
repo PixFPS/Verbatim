@@ -482,9 +482,9 @@ fn decode_via_ffmpeg(ffmpeg: &Path, path: &Path, track_index: usize) -> Result<V
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(anyhow!("FFmpeg failed to extract audio: {}", err.trim()));
     }
-    let samples = decode_wav_to_16k_mono(&tmp)?;
+    let samples = decode_wav_to_16k_mono(&tmp);
     let _ = std::fs::remove_file(&tmp);
-    Ok(samples)
+    samples
 }
 
 pub fn write_wav_16k(path: &Path, samples: &[f32]) -> Result<()> {

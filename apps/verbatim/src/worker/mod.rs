@@ -163,9 +163,53 @@ pub fn is_supported_media(path: &Path) -> bool {
     )
 }
 
+type LaneTask = Box<dyn FnOnce() + Send>;
+
+/// One background thread that runs tasks in the order they were sent.
+fn job_lane() -> std::sync::mpsc::Sender<LaneTask> {
+    let (tx, rx) = std::sync::mpsc::channel::<LaneTask>();
+    thread::spawn(move || {
+        for task in rx {
+            // A crashed job must not stop every job queued behind it.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+        }
+    });
+    tx
+}
+
+/// Runs a job, reporting a panic in the engine as an ordinary failure.
+fn guarded<T>(job: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+        .unwrap_or_else(|_| Err(anyhow!("The transcription engine crashed. Try again or choose another model.")))
+}
+
+#[test]
+fn job_lane_runs_one_task_at_a_time_in_order() {
+    let lane = job_lane();
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    for n in 0..3 {
+        let (log, done) = (log.clone(), done_tx.clone());
+        lane.send(Box::new(move || {
+            log.lock().push(format!("start {n}"));
+            thread::sleep(std::time::Duration::from_millis(60));
+            log.lock().push(format!("end {n}"));
+            let _ = done.send(());
+        }))
+        .unwrap();
+    }
+    for _ in 0..3 {
+        done_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    }
+    assert_eq!(*log.lock(), ["start 0", "end 0", "start 1", "end 1", "start 2", "end 2"]);
+}
+
 fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>) {
     let job_cancels = Arc::new(parking_lot::Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
     let dl_cancels = Arc::new(parking_lot::Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
+    // Transcriptions run one at a time: each loads a full model, often into VRAM.
+    // Cancel flags exist from the moment a job is queued, so waiting jobs cancel at once.
+    let lane_tx = job_lane();
 
     for cmd in cmd_rx {
         match cmd {
@@ -215,9 +259,9 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                 job_cancels.lock().insert(job.id.clone(), cancel.clone());
                 let evt = evt_tx.clone();
                 let cancels_ref = job_cancels.clone();
-                thread::spawn(move || {
+                let _ = lane_tx.send(Box::new(move || {
                     let job_id = job.id.clone();
-                    match execute_transcription_job(&projects_dir(), job, &settings, auto_export.as_ref(), cancel.clone(), &evt) {
+                    match guarded(|| execute_transcription_job(&projects_dir(), job, &settings, auto_export.as_ref(), cancel.clone(), &evt)) {
                         Ok((finished_job, project_path)) => {
                             let _ = evt.send(WorkerEvent::JobFinished {
                                 job: finished_job,
@@ -234,7 +278,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         }
                     }
                     cancels_ref.lock().remove(&job_id);
-                });
+                }));
             }
             WorkerCommand::TranscribeRecordedAudio { job, samples, settings } => {
                 let evt = evt_tx.clone();
@@ -242,6 +286,8 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                 let cancel = Arc::new(AtomicBool::new(false));
                 job_cancels.lock().insert(job_id.clone(), cancel.clone());
                 let cancels_ref = job_cancels.clone();
+                let lane = lane_tx.clone();
+                // Save the recording now, not when earlier jobs finish.
                 thread::spawn(move || {
                     if let Err(e) = write_wav_16k(Path::new(&job.source_path), &samples) {
                         let _ = evt.send(WorkerEvent::JobFailed {
@@ -253,7 +299,8 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         return;
                     }
                     drop(samples);
-                    match execute_transcription_job(&projects_dir(), job, &settings, None, cancel.clone(), &evt) {
+                    let _ = lane.send(Box::new(move || {
+                    match guarded(|| execute_transcription_job(&projects_dir(), job, &settings, None, cancel.clone(), &evt)) {
                         Ok((finished_job, project_path)) => {
                             let _ = evt.send(WorkerEvent::JobFinished {
                                 job: finished_job,
@@ -269,6 +316,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         }
                     }
                     cancels_ref.lock().remove(&job_id);
+                    }));
                 });
             }
             WorkerCommand::ReclusterProject {
@@ -545,7 +593,7 @@ fn execute_transcription_job(
 
     job.status = JobStatus::Completed;
     job.progress = 1.0;
-    job.stage = "Completed".to_string();
+    job.stage = if project.rows.is_empty() { "Completed · no speech found".to_string() } else { "Completed".to_string() };
     if !export_errors.is_empty() {
         job.error = Some(format!("Transcript saved. Auto-export failed: {}", export_errors.join("; ")));
     }
@@ -640,7 +688,7 @@ fn execute_recluster(
 
     let spans = if cache_path.exists() {
         let cache: DiarizeCache = serde_json::from_str(&std::fs::read_to_string(&cache_path)?)?;
-        cluster_from_cache(&cache, call_speakers, DEFAULT_VOICE_DISTANCE)?
+        Some(cluster_from_cache(&cache, call_speakers, DEFAULT_VOICE_DISTANCE)?)
     } else {
         // Run diarization fresh on the project's primary audio track and cache it!
         let audio_path = project
@@ -648,16 +696,22 @@ fn execute_recluster(
             .or_else(|| project.resolve_audio_path("discord"))
             .ok_or_else(|| anyhow!("Could not locate project audio WAV for re-clustering"))?;
         let samples = crate::audio::decode_wav_to_16k_mono(&audio_path)?;
-        let (spans, cache) = diarize_audio(
+        match diarize_audio(
             &samples,
             call_speakers,
             threads,
             gpu,
             Arc::new(AtomicBool::new(false)),
             |_, _| {},
-        )?;
-        let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
-        spans
+        ) {
+            Ok((spans, cache)) => {
+                let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
+                Some(spans)
+            }
+            // A silent track keeps its lines as one voice, flagged, like process_track.
+            Err(e) if e.is::<crate::diarize::NoSpeech>() => None,
+            Err(e) => return Err(e),
+        }
     };
 
     // Load cached words if present, otherwise reconstruct from current rows
@@ -696,7 +750,14 @@ fn execute_recluster(
         "audio"
     };
     let offset = if has_mic { 1 } else { 0 };
-    let mut rows = crate::separation::rows(&dir, primary_src, &words, &spans, offset)?;
+    let mut rows = match &spans {
+        Some(spans) => crate::separation::rows(&dir, primary_src, &words, spans, offset)?,
+        None => {
+            let mut rows = group_words_with_speakers(&words, primary_src, None, offset);
+            rows.iter_mut().for_each(|r| r.needs_review = true);
+            rows
+        }
+    };
 
     if !mic_rows.is_empty() {
         rows.extend(mic_rows);
@@ -896,5 +957,93 @@ fn regroup_keeps_reviewed_mic_lines_and_silent_mic_name_slot() -> Result<()> {
         assert_eq!(result.speaker_label(result.rows[0].speaker), "Call label");
         assert_eq!(result.speaker_label(0), "Mic label");
     }
+    Ok(())
+}
+
+#[test]
+fn a_crashing_job_fails_alone_and_the_lane_keeps_going() {
+    let lane = job_lane();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let first = tx.clone();
+    lane.send(Box::new(move || {
+        let r: Result<()> = guarded(|| panic!("engine bug"));
+        let _ = first.send(r.unwrap_err().to_string());
+    }))
+    .unwrap();
+    lane.send(Box::new(|| panic!("unguarded"))).unwrap();
+    lane.send(Box::new(move || {
+        let _ = tx.send("next job ran".to_string());
+    }))
+    .unwrap();
+    let wait = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(wait().contains("crashed"));
+    assert_eq!(wait(), "next job ran");
+}
+
+#[test]
+#[ignore = "requires installed Whisper, VAD and diarization models"]
+fn tiny_and_silent_recordings_finish_cleanly() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let settings = AppSettings::default();
+    for (name, samples) in [
+        ("tiny", (0..4800).map(|n| (n as f32 * 0.05).sin() * 0.3).collect::<Vec<f32>>()),
+        ("silent", vec![0.0; 16000 * 5]),
+        ("empty", Vec::new()),
+    ] {
+        let input = dir.path().join(format!("{name}.wav"));
+        write_wav_16k(&input, &samples)?;
+        for (diarize, vad) in [(true, true), (false, false), (false, true), (true, false)] {
+            let mut job = TranscriptionJobRecord::new(name.into(), input.to_string_lossy().into_owned(), &settings);
+            job.model_id = "whisper-distil-large-v3".into();
+            job.diarize = diarize;
+            job.use_vad = vad;
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let result = guarded(|| execute_transcription_job(
+                dir.path(), job, &settings, None, Arc::new(AtomicBool::new(false)), &tx,
+            ));
+            let label = format!("{name} diarize={diarize} vad={vad}");
+            if name == "empty" {
+                assert!(result.unwrap_err().to_string().contains("empty"), "{label}");
+                continue;
+            }
+            let (finished, path) = result.map_err(|e| anyhow!("{label}: {e:#}"))?;
+            let p = Project::load(&path)?;
+            eprintln!("{label}: {:?} {:?}", finished.stage, p.rows.iter().map(|r| (&r.text, r.needs_review)).collect::<Vec<_>>());
+            if name == "silent" && vad {
+                assert!(p.rows.is_empty(), "{label}");
+                assert_eq!(finished.stage, "Completed · no speech found");
+            }
+            if name == "silent" && diarize && !vad {
+                assert!(p.rows.iter().all(|r| r.needs_review), "{label}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the speaker models in SPEECH_MODELS_DIR"]
+fn regrouping_a_silent_recording_keeps_its_lines_for_review() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let wav = dir.path().join("audio.wav");
+    write_wav_16k(&wav, &vec![0.0; 16_000 * 3])?;
+    let words = vec![WordTiming { start: 0.5, end: 1.0, text: "hello".into(), probability: None }];
+    std::fs::write(dir.path().join("audio.words.json"), serde_json::to_vec(&words)?)?;
+    let mut project = Project::new_empty("silent".into());
+    project.path = Some(dir.path().join("silent.verbatim.json"));
+    project.audio_sources.insert("audio".into(), wav);
+    project.rows.push(TranscriptRow {
+        start: 0.5,
+        end: 1.0,
+        text: "hello".into(),
+        speaker: 0,
+        source: "audio".into(),
+        needs_review: true,
+        words,
+    });
+    let (updated, _message) = execute_recluster(project, 2, 2, false)?;
+    assert_eq!(updated.rows.len(), 1);
+    assert_eq!(updated.rows[0].text.trim(), "hello");
+    assert!(updated.rows[0].needs_review);
     Ok(())
 }

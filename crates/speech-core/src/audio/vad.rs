@@ -32,13 +32,18 @@ pub fn detect_speech_chunks(
         return Vec::new();
     }
 
-    let raw_spans = if let Some(model_path) = resolve_silero_vad() {
-        run_silero_vad(audio, &model_path, min_silence_ms, speech_pad_ms, cfg)
-            .unwrap_or_else(|_| run_energy_vad(audio, min_silence_ms, speech_pad_ms))
-    } else {
-        run_energy_vad(audio, min_silence_ms, speech_pad_ms)
-    };
+    let silero = resolve_silero_vad()
+        .and_then(|model_path| run_silero_vad(audio, &model_path, min_silence_ms, speech_pad_ms, cfg).ok());
+    let trusted = silero.is_some();
+    let raw_spans =
+        silero.unwrap_or_else(|| run_energy_vad(audio, min_silence_ms, speech_pad_ms));
 
+    // When Silero hears no speech, there is none: decoding silence only makes the
+    // recognizer invent text ("You know," on repeat). The rough energy fallback
+    // can miss quiet speech, so without Silero the whole recording is still decoded.
+    if raw_spans.is_empty() && trusted {
+        return Vec::new();
+    }
     if raw_spans.is_empty() {
         return vec![SpeechChunk {
             start_sample: 0,
@@ -148,7 +153,8 @@ fn run_energy_vad(
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let noise_floor = sorted[sorted.len() / 5];
     let p90 = sorted[(sorted.len() * 9) / 10];
-    let threshold = (noise_floor * 2.4).max(0.006).min(p90 * 0.45);
+    // The last floor keeps digital silence (p90 == 0) from counting as speech.
+    let threshold = (noise_floor * 2.4).max(0.006).min(p90 * 0.45).max(1e-4);
 
     let min_silence_frames = ((min_silence_ms as f64 / 30.0).round() as usize).max(1);
     let pad_samples = ((speech_pad_ms as f64 / 1000.0) * TARGET_SAMPLE_RATE as f64) as usize;
@@ -217,4 +223,19 @@ fn merge_into_asr_chunks(
         }
     }
     merged
+}
+
+#[test]
+fn energy_vad_hears_no_speech_in_silence_and_finds_a_burst() {
+    let sr = TARGET_SAMPLE_RATE as usize;
+    assert!(run_energy_vad(&vec![0.0; sr * 10], 450, 250).is_empty());
+    // Mostly silent: one second of tone in ten.
+    let mut audio = vec![0.0f32; sr * 10];
+    for (n, s) in audio[sr * 4..sr * 5].iter_mut().enumerate() {
+        *s = (n as f32 * 0.07).sin() * 0.2;
+    }
+    let spans = run_energy_vad(&audio, 450, 250);
+    assert_eq!(spans.len(), 1, "{:?}", spans.iter().map(|c| (c.start_sample, c.end_sample)).collect::<Vec<_>>());
+    assert!(spans[0].start_sample <= sr * 4 && spans[0].end_sample >= sr * 5);
+    assert!(spans[0].end_sample - spans[0].start_sample < sr * 2);
 }

@@ -623,3 +623,74 @@ fn failed_backup_keeps_project_and_unrelated_temp_file() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// Seeded property test: damaged project files must open with an error or open
+/// and export without panicking. Never a crash.
+#[test]
+fn damaged_project_files_never_crash_open_or_export() {
+    use crate::project::export::{export_project, ExportFormat, ExportOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.verbatim.json");
+    let mut project = Project::new_empty("Café call".into());
+    project.names = vec!["Ana".into(), "".into()];
+    for i in 0..6 {
+        project.rows.push(TranscriptRow {
+            start: i as f64,
+            end: i as f64 + 0.8,
+            text: format!("line {i} --> é 👍"),
+            speaker: i % 3,
+            source: "audio".into(),
+            needs_review: i % 2 == 0,
+            words: vec![WordTiming { start: i as f64, end: i as f64 + 0.3, text: "line".into(), probability: Some(0.5) }],
+        });
+    }
+    project.save_to(&good).unwrap();
+    let original = fs::read(&good).unwrap();
+    let swaps: [&[u8]; 9] = [b"-1", b"1e308", b"-1e308", b"18446744073709551615", b"null", b"\"\"", b"[]", b"{}", b"0.0"];
+    let mut seed: u64 = 0xA076_1D64_78BD_642F;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for case in 0..300 {
+        let mut bytes = original.clone();
+        match next() % 4 {
+            0 => bytes.truncate((next() as usize) % bytes.len()),
+            1 => {
+                let i = (next() as usize) % bytes.len();
+                bytes[i] = (next() % 256) as u8;
+            }
+            _ => {
+                // Replace one number with an odd value, keeping the JSON valid more often.
+                let digits: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i].is_ascii_digit()).collect();
+                let i = digits[(next() as usize) % digits.len()];
+                let mut end = i;
+                while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+                    end += 1;
+                }
+                let swap = swaps[(next() as usize) % swaps.len()];
+                bytes.splice(i..end, swap.iter().copied());
+            }
+        }
+        let path = dir.path().join("case.verbatim.json");
+        fs::write(&path, &bytes).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            if let Ok(p) = Project::open_or_import(&path) {
+                for r in &p.rows {
+                    let _ = p.speaker_label(r.speaker);
+                }
+                let _ = p.review_count();
+                for format in [ExportFormat::Srt, ExportFormat::Vtt, ExportFormat::Txt, ExportFormat::Csv, ExportFormat::Docx] {
+                    for resize in [false, true] {
+                        let opts = ExportOptions { format, resize_subtitles: resize, ..ExportOptions::default() };
+                        let out = dir.path().join(format!("out.{}", format.extension()));
+                        let _ = export_project(&p, &out, &opts);
+                    }
+                }
+            }
+        });
+        assert!(result.is_ok(), "case {case} crashed on:\n{}", String::from_utf8_lossy(&bytes));
+    }
+}

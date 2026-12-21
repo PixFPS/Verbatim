@@ -70,6 +70,148 @@ pub fn set_native_window_icons(frame: &eframe::Frame) {
 #[cfg(not(windows))]
 pub fn set_native_window_icons(_frame: &eframe::Frame) {}
 
+const WINDOW_TITLE: &str = "Verbatim · Audio Transcription & Speaker Workbench";
+
+/// Files given on the command line, as Explorer passes them for "Open with" and
+/// double-clicked `.verbatim.json` projects. Options start with `--`.
+pub fn launch_paths(args: impl Iterator<Item = String>) -> Vec<std::path::PathBuf> {
+    args.filter(|a| !a.starts_with("--") && !a.trim().is_empty())
+        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| arg.into()))
+        .collect()
+}
+
+fn open_request_file() -> std::path::PathBuf {
+    models::app_data_dir().join("open-request.txt")
+}
+
+/// A second launch hands its files to the running copy through this file.
+fn write_open_request(paths: &[std::path::PathBuf]) {
+    let mut lines = String::new();
+    for p in paths {
+        lines.push_str(&p.to_string_lossy());
+        lines.push('\n');
+    }
+    if let Ok(mut f) = open_request_writer(&open_request_file()) {
+        let _ = f.write_all(lines.as_bytes());
+    }
+}
+
+fn open_request_writer(file: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    // Without FILE_SHARE_DELETE, the reader cannot rename an active writer's
+    // file. The next poll will pick it up after the last append completes.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        options.share_mode(SHARE_READ_WRITE);
+    }
+    options.create(true).append(true).open(file)
+}
+
+#[cfg(windows)]
+#[test]
+fn open_request_waits_for_inflight_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("open-request.txt");
+    std::fs::write(&file, "first.wav\n").unwrap();
+    let mut second = open_request_writer(&file).unwrap();
+    let early = take_open_request_from(&file);
+    second.write_all("café.wav\n".as_bytes()).unwrap();
+    drop(second);
+    let paths: Vec<_> = early.into_iter().chain(take_open_request_from(&file)).flatten().collect();
+    assert_eq!(paths, ["first.wav", "café.wav"].map(std::path::PathBuf::from));
+    assert!(take_open_request_from(&file).is_none());
+}
+
+pub fn take_open_request() -> Option<Vec<std::path::PathBuf>> {
+    take_open_request_from(&open_request_file())
+}
+
+fn take_open_request_from(file: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    if !file.exists() {
+        return None;
+    }
+    let taken = file.with_extension(format!("taken-{}", std::process::id()));
+    std::fs::rename(file, &taken).ok()?;
+    let text = std::fs::read_to_string(&taken).unwrap_or_default();
+    let _ = std::fs::remove_file(&taken);
+    let paths: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).map(std::path::PathBuf::from).collect();
+    (!paths.is_empty()).then_some(paths)
+}
+
+#[test]
+fn launch_files_reach_the_running_copy() {
+    let relative = launch_paths(std::iter::once("call.verbatim.json".to_string()));
+    assert_eq!(relative, [std::env::current_dir().unwrap().join("call.verbatim.json")]);
+    let args = ["--tab=review", "C:\\Calls\\Café call.verbatim.json", ""].map(String::from);
+    assert_eq!(launch_paths(args.into_iter()), [std::path::PathBuf::from("C:\\Calls\\Café call.verbatim.json")]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("open-request.txt");
+    assert!(take_open_request_from(&file).is_none());
+    std::fs::write(&file, "C:\\a.wav\nC:\\b ü.mp4\n").unwrap();
+    assert_eq!(take_open_request_from(&file).unwrap().len(), 2);
+    assert!(!file.exists() && std::fs::read_dir(dir.path()).unwrap().count() == 0);
+}
+
+/// Holds a named mutex for the life of the process. Two copies would share one
+/// database and both act on every Folder Watch file. Waits up to `wait_ms` for a copy
+/// that is closing (an update restarts the app as the old one exits).
+#[cfg(windows)]
+fn claim_single_instance(name: &str, wait_ms: u32) -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, wide.as_ptr());
+        if handle.is_null() {
+            return true; // Can't tell; don't block startup.
+        }
+        // The handle is never closed: the mutex is released when the process exits.
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        matches!(WaitForSingleObject(handle, wait_ms), WAIT_OBJECT_0 | WAIT_ABANDONED)
+    }
+}
+
+#[cfg(windows)]
+fn focus_running_instance() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn only_one_copy_runs_and_a_closing_copy_hands_over() {
+    let name = format!("Local\\Verbatim.Test.{}", std::process::id());
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let owner = {
+        let name = name.clone();
+        std::thread::spawn(move || {
+            assert!(claim_single_instance(&name, 0));
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv(); // Thread exit abandons the mutex, like a closing app.
+        })
+    };
+    held_rx.recv().unwrap();
+    let probe = name.clone();
+    assert!(!std::thread::spawn(move || claim_single_instance(&probe, 50)).join().unwrap());
+    let waiter = std::thread::spawn(move || claim_single_instance(&name, 5000));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    release_tx.send(()).unwrap();
+    owner.join().unwrap();
+    assert!(waiter.join().unwrap());
+}
+
 #[test]
 fn window_icon_decodes() {
     let icon = window_icon();
@@ -78,6 +220,15 @@ fn window_icon_decodes() {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if !claim_single_instance("Local\\Verbatim.SingleInstance", 2000) {
+        let paths = launch_paths(std::env::args().skip(1));
+        if !paths.is_empty() {
+            write_open_request(&paths);
+        }
+        focus_running_instance();
+        return Ok(());
+    }
     // Log panics cleanly to disk instead of dying silently
     // The shared engine loads models from Verbatim's own data folder.
     speech_core::models::set_models_dir(models::app_data_dir().join("models"));
@@ -107,7 +258,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(window_icon())
-            .with_title("Verbatim · Audio Transcription & Speaker Workbench")
+            .with_title(WINDOW_TITLE)
             .with_inner_size([1380.0, 840.0])
             .with_min_inner_size([960.0, 620.0])
             .with_drag_and_drop(true),

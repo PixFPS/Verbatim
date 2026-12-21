@@ -2,6 +2,18 @@ use crate::features::{build_mel_filterbank, compute_kaldi_fbank_80, dot, l2_norm
 use crate::models::{create_ort_session, resolve_diarization_models};
 use crate::types::{TranscriptRow, WordTiming};
 use anyhow::{anyhow, Result};
+
+/// The segmentation model heard no speech at all, so there are no voices to group.
+#[derive(Debug)]
+pub struct NoSpeech;
+
+impl std::fmt::Display for NoSpeech {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No speech detected for speaker identification")
+    }
+}
+
+impl std::error::Error for NoSpeech {}
 use ndarray::Array3;
 use ort::value::TensorRef;
 use rustfft::FftPlanner;
@@ -182,7 +194,7 @@ where
         .collect();
 
     if speakers_per_frame.iter().copied().max().unwrap_or(0) == 0 {
-        return Err(anyhow!("No speech detected for speaker identification"));
+        return Err(NoSpeech.into());
     }
 
     // Extract speaker embeddings via WeSpeaker ResNet34-LM (`voice.onnx`)

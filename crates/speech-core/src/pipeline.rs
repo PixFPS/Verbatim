@@ -79,17 +79,28 @@ pub fn process_track(
     std::fs::write(words_path(dir, source), serde_json::to_vec(&words)?)?;
 
     let mut voices = Vec::new();
-    let rows = if opts.identify && !words.is_empty() {
-        let detailed = opts.separation == Separation::Detailed;
-        let diarize_share = if detailed { 0.2 } else { 0.4 };
-        let (spans, cache) = diarize_audio(
+    let detailed = opts.separation == Separation::Detailed;
+    let diarize_share = if detailed { 0.2 } else { 0.4 };
+    let diarized = if opts.identify && !words.is_empty() {
+        match diarize_audio(
             samples,
             opts.speaker_count,
             opts.cpu_threads,
             opts.use_gpu,
             cancel.clone(),
             |p, s| progress(asr_share + p * diarize_share, s),
-        )?;
+        ) {
+            Ok(found) => Some(found),
+            // A silent or near-silent track must not fail the whole job. Whatever the
+            // recognizer returned is most likely invented, so it is flagged for review.
+            Err(e) if e.is::<crate::diarize::NoSpeech>() => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let flag_all = opts.identify && diarized.is_none();
+    let rows = if let Some((spans, cache)) = diarized {
         if detailed {
             let repairs = crate::separation::refine(samples, &spans, cfg, cancel, |p, s| {
                 progress(0.8 + 0.2 * p, s)
@@ -112,9 +123,10 @@ pub fn process_track(
                 text: s.text,
                 speaker: 0,
                 source: source.to_string(),
-                needs_review: false,
+                needs_review: flag_all,
                 words: s.words,
             })
+            .filter(|r| !r.text.trim().is_empty())
             .collect()
     };
     Ok(TrackOutput {
@@ -146,16 +158,26 @@ pub fn regroup_track(
         cluster_from_cache(&cache, count, DEFAULT_VOICE_DISTANCE)?
     } else {
         let samples = crate::audio::decode_wav_to_16k_mono(&audio()?)?;
-        let (spans, cache) = diarize_audio(
+        match diarize_audio(
             &samples,
             count,
             cpu_threads,
             use_gpu,
             Arc::new(AtomicBool::new(false)),
             |_, _| {},
-        )?;
-        std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
-        spans
+        ) {
+            Ok((spans, cache)) => {
+                std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
+                spans
+            }
+            // Same as process_track: a silent track keeps its lines as one voice, flagged.
+            Err(e) if e.is::<crate::diarize::NoSpeech>() => {
+                let mut rows = crate::diarize::group_words_with_speakers(&words, source, None, 0);
+                rows.iter_mut().for_each(|r| r.needs_review = true);
+                return Ok((rows, Vec::new()));
+            }
+            Err(e) => return Err(e),
+        }
     };
     Ok((crate::separation::rows(dir, source, &words, &spans, 0)?, spans))
 }

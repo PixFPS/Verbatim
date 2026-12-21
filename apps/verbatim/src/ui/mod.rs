@@ -36,7 +36,7 @@ use egui::{
     Align, CentralPanel, Color32, Context, CornerRadius, FontFamily, FontId, Key, Layout, Margin,
     RichText, Stroke, TopBottomPanel, Vec2,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 /// Copies a custom Whisper model into `dest_dir` through a temporary file, so a
@@ -86,14 +86,15 @@ fn drop_message(media: &[PathBuf], skipped: &[PathBuf]) -> String {
     let name = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
     match (media.len(), skipped) {
         (_, []) => String::new(),
+        (_, [one]) if !one.exists() => format!("File not found: {}", name(one)),
         (0, [one]) if one.is_dir() => format!(
             "{} is a folder. Drop the audio or video files inside it, or use Folder Watch in Settings.",
             name(one)
         ),
         (0, [one]) => format!("Verbatim can't open {}. Drop audio, video or a project file.", name(one)),
-        (0, many) => format!("None of the {} dropped items are audio or video files.", many.len()),
+        (0, many) => format!("None of the {} items could be opened.", many.len()),
         (_, [one]) => format!("Skipped {}, which isn't an audio or video file.", name(one)),
-        (_, many) => format!("Skipped {} items that aren't audio or video files.", many.len()),
+        (_, many) => format!("Skipped {} items that are missing or unsupported.", many.len()),
     }
 }
 
@@ -101,7 +102,11 @@ fn drop_message(media: &[PathBuf], skipped: &[PathBuf]) -> String {
 fn drops_explain_what_was_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let clip = PathBuf::from("a.mp3");
-    let notes = PathBuf::from("notes.txt");
+    let missing = dir.path().join("missing.wav");
+    assert!(drop_message(&[], &[missing.clone()]).contains("not found"));
+    assert!(drop_message(&[clip.clone()], &[missing]).contains("not found"));
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "").unwrap();
     assert_eq!(drop_message(&[clip.clone()], &[]), "");
     assert!(drop_message(&[], &[notes.clone()]).contains("can't open notes.txt"));
     assert!(drop_message(&[], &[dir.path().to_path_buf()]).contains("is a folder"));
@@ -151,7 +156,9 @@ pub struct VerbatimApp {
     setup: Setup,
 
     // Dialogs
-    new_job_dialog: Option<NewTranscriptionDialog>,
+    new_job_dialogs: VecDeque<NewTranscriptionDialog>,
+    submitted_downloads: HashMap<String, PathBuf>,
+    next_open_check: std::time::Instant,
     voice_count_dialog: VoiceCountDialog,
     url_dialog: UrlImportDialog,
     /// A URL import downloading in the background.
@@ -181,6 +188,8 @@ enum UpdateState {
     Downloading(Option<f32>),
     /// Verified installer waiting for running work to finish.
     Ready(PathBuf),
+    /// The installer has started; Verbatim is closing.
+    Installing,
     Failed(String),
 }
 
@@ -242,7 +251,7 @@ impl VerbatimApp {
         let update_rx = (settings.check_for_updates && screenshot_path.is_none())
             .then(|| crate::update::spawn_check(cc.egui_ctx.clone()));
 
-        Self {
+        let mut app = Self {
             tab: initial_tab,
             add_audio_mode: AddAudioMode::ImportFiles,
             storage,
@@ -256,7 +265,9 @@ impl VerbatimApp {
             export_opts: ExportOptions::default(),
             active_downloads: HashMap::new(),
             setup: Setup::default(),
-            new_job_dialog: None,
+            new_job_dialogs: VecDeque::new(),
+            submitted_downloads: HashMap::new(),
+            next_open_check: std::time::Instant::now(),
             voice_count_dialog: VoiceCountDialog::default(),
             url_dialog: UrlImportDialog::default(),
             url_import_rx: None,
@@ -271,7 +282,10 @@ impl VerbatimApp {
             update_state: UpdateState::Offered,
             update_download_rx: None,
             native_icons_set: false,
-        }
+        };
+        // A double-clicked project or recording, passed by Explorer.
+        app.open_paths(crate::launch_paths(std::env::args().skip(1)));
+        app
     }
 
     fn request_project_deletion(&mut self) {
@@ -399,6 +413,33 @@ impl VerbatimApp {
         }
     }
 
+    /// Dropped files, files passed at launch, and files opened while already running.
+    fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let is_project = |p: &PathBuf| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("vdesk") || e.eq_ignore_ascii_case("json"))
+        };
+        let (projects, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_project);
+        let (media, skipped): (Vec<PathBuf>, Vec<PathBuf>) =
+            others.into_iter().partition(|p| p.is_file() && is_supported_media(p));
+        let message = drop_message(&media, &skipped);
+        if !message.is_empty() {
+            self.status_line = message;
+        }
+        if !media.is_empty() {
+            self.new_job_dialogs.push_back(NewTranscriptionDialog::open_for_files(media, &self.settings));
+        }
+        match projects.as_slice() {
+            [] => {}
+            [one] => self.open_project_path(one.clone()),
+            _ => self.status_line = "Open one project at a time.".into(),
+        }
+    }
+
     fn open_project_path(&mut self, path: PathBuf) {
         if !self.workbench.save_project() {
             self.status_line = format!("Could not switch projects. {}", self.workbench.save_status);
@@ -432,8 +473,7 @@ impl VerbatimApp {
             .pick_files()
         {
             if !files.is_empty() {
-                self.new_job_dialog =
-                    Some(NewTranscriptionDialog::open_for_files(files, &self.settings));
+                self.new_job_dialogs.push_back(NewTranscriptionDialog::open_for_files(files, &self.settings));
             }
         }
     }
@@ -463,8 +503,9 @@ impl VerbatimApp {
                 self.status_line = "Install the selected transcription model in Models before retrying.".into();
                 return;
             }
-            job.status = JobStatus::Running;
-            job.stage = "Starting...".to_string();
+            // The worker runs one transcription at a time; progress marks it Running.
+            job.status = JobStatus::Queued;
+            job.stage = "Waiting for earlier jobs...".to_string();
             let auto_export = if from_watch {
                 Some(self.settings.folder_watch.clone())
             } else {
@@ -475,13 +516,13 @@ impl VerbatimApp {
                 settings: self.settings.clone(),
                 auto_export,
             };
-            self.start_job(job, command);
+            self.start_job(job, command, !from_watch);
         }
     }
 
-    fn start_job(&mut self, mut job: TranscriptionJobRecord, command: WorkerCommand) {
+    fn start_job(&mut self, mut job: TranscriptionJobRecord, command: WorkerCommand, show_queue: bool) {
         self.status_line = if self.worker.cmd_tx.send(command).is_ok() {
-            format!("Started transcription: {}", job.title)
+            format!("Queued transcription: {}", job.title)
         } else {
             job.status = JobStatus::Failed;
             job.stage = "Failed".into();
@@ -493,7 +534,10 @@ impl VerbatimApp {
             self.status_line = format!("Could not save queue entry: {e}");
         }
         self.jobs.insert(0, job);
-        self.tab = ActiveTab::Transcribe;
+        // Folder Watch must not pull the user away from a transcript they are editing.
+        if show_queue {
+            self.tab = ActiveTab::Transcribe;
+        }
     }
 
     fn start_setup(&mut self, include_ffmpeg: bool) {
@@ -553,6 +597,9 @@ impl VerbatimApp {
                     self.status_line = format!("Processing  /  {stage}");
                 }
                 WorkerEvent::JobFinished { job, project_path } => {
+                    if let Some(path) = self.submitted_downloads.remove(&job.id) {
+                        crate::url_import::finish_download(&path);
+                    }
                     let _ = self.storage.upsert_job(&job);
                     if let Some(existing) = self.jobs.iter_mut().find(|j| j.id == job.id) {
                         *existing = job.clone();
@@ -570,6 +617,8 @@ impl VerbatimApp {
                     canceled,
                     error,
                 } => {
+                    // Keep the file on disk for this job's Retry action.
+                    self.submitted_downloads.remove(&job_id);
                     if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job_id) {
                         j.status = if canceled {
                             JobStatus::Canceled
@@ -640,7 +689,7 @@ impl VerbatimApp {
                     self.active_downloads.remove(&model_id);
                     if self.setup.queue.front().is_some_and(|m| m.id == model_id) {
                         self.setup.stop(&self.settings);
-                        self.setup.error = Some(format!("{error}. Choose a download option to resume."));
+                        self.setup.error = Some(format!("{}. Choose a download option to resume.", error.trim_end_matches('.')));
                     }
                     self.status_line = format!("Download failed for '{model_id}': {error}");
                 }
@@ -679,7 +728,7 @@ impl VerbatimApp {
         }
         if received
             || !self.active_downloads.is_empty()
-            || self.jobs.iter().any(|j| j.status == JobStatus::Running)
+            || self.jobs.iter().any(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued))
             || self.reclustering.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -725,9 +774,11 @@ impl VerbatimApp {
         };
         self.url_import_rx = None;
         match result {
-            Ok(file) => {
+            Ok(download) => {
                 self.status_line = "Download finished. Choose the transcription settings.".into();
-                self.new_job_dialog = Some(NewTranscriptionDialog::open_for_files(vec![file], &self.settings));
+                let mut dialog = NewTranscriptionDialog::open_for_files(vec![download.path.clone()], &self.settings);
+                dialog.download = Some(download);
+                self.new_job_dialogs.push_back(dialog);
             }
             Err(e) => self.status_line = format!("URL import failed: {e}"),
         }
@@ -737,7 +788,7 @@ impl VerbatimApp {
 impl VerbatimApp {
     /// Work that closing the app would interrupt.
     fn busy_for_update(&self) -> bool {
-        self.jobs.iter().any(|j| j.status == JobStatus::Running)
+        self.jobs.iter().any(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued))
             || self.reclustering.is_some()
             || self.recorder.active
             || !self.active_downloads.is_empty()
@@ -768,7 +819,10 @@ impl VerbatimApp {
         if let UpdateState::Ready(path) = &self.update_state {
             if !self.busy_for_update() {
                 match crate::update::run_installer(path) {
-                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Ok(()) => {
+                        self.update_state = UpdateState::Installing;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                     Err(e) => {
                         self.update_state = UpdateState::Failed(format!("Could not start the installer: {e}"))
                     }
@@ -828,30 +882,17 @@ impl eframe::App for VerbatimApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            if dropped.len() == 1
-                && dropped[0]
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("vdesk") || e.eq_ignore_ascii_case("json"))
-                    .unwrap_or(false)
-            {
-                self.open_project_path(dropped[0].clone());
-            } else {
-                let (media, skipped): (Vec<PathBuf>, Vec<PathBuf>) = dropped
-                    .into_iter()
-                    .partition(|p| p.is_file() && is_supported_media(p));
-                let message = drop_message(&media, &skipped);
-                if !message.is_empty() {
-                    self.status_line = message;
-                }
-                if !media.is_empty() {
-                    self.new_job_dialog = Some(NewTranscriptionDialog::open_for_files(
-                        media,
-                        &self.settings,
-                    ));
-                }
+            self.open_paths(dropped);
+        }
+        // Files double-clicked while this copy was already running.
+        let now = std::time::Instant::now();
+        if now >= self.next_open_check {
+            self.next_open_check = now + std::time::Duration::from_millis(500);
+            if let Some(paths) = crate::take_open_request() {
+                self.open_paths(paths);
             }
         }
+        ctx.request_repaint_after(self.next_open_check.saturating_duration_since(now));
 
         // Consistent 1296px cap on Header & Status Bar across ALL tabs so the header never jumps!
         let header_w = 1296.0_f32;
@@ -1011,6 +1052,7 @@ impl eframe::App for VerbatimApp {
                                     info.version
                                 ),
                                 UpdateState::Failed(e) => format!("Update failed: {e}"),
+                                UpdateState::Installing => format!("Installing Verbatim {}…", info.version),
                             };
                             ui.label(RichText::new(text).color(INK));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1050,7 +1092,7 @@ impl eframe::App for VerbatimApp {
                                             self.update_available = None;
                                         }
                                     }
-                                    UpdateState::Downloading(_) | UpdateState::Ready(_) => {}
+                                    UpdateState::Downloading(_) | UpdateState::Ready(_) | UpdateState::Installing => {}
                                 }
                             });
                         });
@@ -1202,14 +1244,14 @@ impl eframe::App for VerbatimApp {
                                     .to_string_lossy().into_owned();
                                 job.diarize = diarize;
                                 job.speaker_count = speaker_count;
-                                job.status = JobStatus::Running;
+                                job.status = JobStatus::Queued;
                                 job.stage = "Saving recording...".into();
                                 let command = WorkerCommand::TranscribeRecordedAudio {
                                     job: job.clone(),
                                     samples,
                                     settings: self.settings.clone(),
                                 };
-                                self.start_job(job, command);
+                                self.start_job(job, command, true);
                             }
                             RecorderAction::TriggerLiveChunk(samples) => {
                                 let _ = self.worker.cmd_tx.send(
@@ -1232,8 +1274,16 @@ impl eframe::App for VerbatimApp {
                         QueueAction::OpenProjectFile => self.open_project_file_dialog(),
                         QueueAction::OpenPath(p) => self.open_project_path(p),
                         QueueAction::CancelJob(id) => {
-                            let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id));
+                            let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id.clone()));
                             self.status_line = "Canceling transcription...".to_string();
+                            // A waiting job never started; the worker skips it when its turn comes.
+                            if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id && j.status == JobStatus::Queued) {
+                                j.status = JobStatus::Canceled;
+                                j.stage = "Canceled".into();
+                                j.finished_at = Some(chrono::Utc::now());
+                                let _ = self.storage.upsert_job(j);
+                                self.status_line = "Removed the waiting transcription from the queue.".into();
+                            }
                         }
                         QueueAction::RetryJob(id) => {
                             if let Some(job) = self.jobs.iter().find(|j| j.id == id).cloned() {
@@ -1241,6 +1291,10 @@ impl eframe::App for VerbatimApp {
                             }
                         }
                         QueueAction::DeleteJob(id) => {
+                            // A removed waiting job must not run unseen later.
+                            if self.jobs.iter().any(|j| j.id == id && j.status == JobStatus::Queued) {
+                                let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id.clone()));
+                            }
                             self.jobs.retain(|j| j.id != id);
                             let _ = self.storage.delete_job(&id);
                         }
@@ -1369,14 +1423,22 @@ impl eframe::App for VerbatimApp {
         }
 
         // Modals
-        if let Some(mut dlg) = self.new_job_dialog.take() {
+        if let Some(mut dlg) = self.new_job_dialogs.pop_front() {
             if let Some(jobs) = dlg.show(ctx, &self.settings) {
                 dlg.remember_tracks(&mut self.settings);
                 let _ = self.storage.save_settings(&self.settings);
+                let id = jobs.first().map(|job| job.id.clone());
                 self.enqueue_jobs(jobs, false);
+                if let (Some(id), Some(download)) = (id, dlg.download.take()) {
+                    if self.jobs.iter().any(|job| job.id == id) {
+                        self.submitted_downloads.insert(id, download.submit());
+                    }
+                }
             }
             if dlg.open {
-                self.new_job_dialog = Some(dlg);
+                self.new_job_dialogs.push_front(dlg);
+            } else if !self.new_job_dialogs.is_empty() {
+                ctx.request_repaint();
             }
         }
 

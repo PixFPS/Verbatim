@@ -226,21 +226,38 @@ pub fn show_models_view(
                                         } else if setting_up && (spec.backend.is_some() || spec.is_required()) {
                                             ui.label(muted("Setup in progress"));
                                         } else if installed {
-                                            let del_btn = egui::Button::new(
-                                                RichText::new("Delete").size(13.0).color(MUTED),
-                                            )
-                                            .fill(egui::Color32::TRANSPARENT)
-                                            .stroke(Stroke::NONE)
-                                            .min_size(Vec2::new(62.0, 32.0));
-                                            if ui
-                                                .add(del_btn)
-                                                .on_hover_text("Delete local model files")
-                                                .clicked()
-                                            {
-                                                action = ModelsAction::StatusMessage(match delete_model(spec) {
-                                                    Ok(()) => format!("Removed local files for {}", spec.name),
-                                                    Err(e) => format!("{e}"),
-                                                });
+                                            // Models are large downloads; deleting takes a second click.
+                                            let confirm_id = egui::Id::new(("confirm_model_delete", spec.id));
+                                            let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
+                                            if confirming {
+                                                if ui
+                                                    .add(danger_button("Confirm Delete").min_size(Vec2::new(0.0, 32.0)))
+                                                    .on_hover_text(format!("Delete {} ({}) from this PC", spec.name, format_size(spec.size_mb)))
+                                                    .clicked()
+                                                {
+                                                    ui.data_mut(|d| d.remove::<bool>(confirm_id));
+                                                    action = ModelsAction::StatusMessage(match delete_model(spec) {
+                                                        Ok(()) => format!("Removed local files for {}", spec.name),
+                                                        Err(e) => format!("{e}"),
+                                                    });
+                                                }
+                                                if ui.add(secondary_button("Keep").min_size(Vec2::new(0.0, 32.0))).clicked() {
+                                                    ui.data_mut(|d| d.remove::<bool>(confirm_id));
+                                                }
+                                            } else {
+                                                let del_btn = egui::Button::new(
+                                                    RichText::new("Delete").size(13.0).color(MUTED),
+                                                )
+                                                .fill(egui::Color32::TRANSPARENT)
+                                                .stroke(Stroke::NONE)
+                                                .min_size(Vec2::new(62.0, 32.0));
+                                                if ui
+                                                    .add(del_btn)
+                                                    .on_hover_text("Delete local model files")
+                                                    .clicked()
+                                                {
+                                                    ui.data_mut(|d| d.insert_temp(confirm_id, true));
+                                                }
                                             }
                                             if let Some(backend) = spec.backend {
                                                 if !is_default

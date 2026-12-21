@@ -245,19 +245,16 @@ pub fn render_subtitles(project: &Project, rows: &[TranscriptRow], opts: &Export
         if !vtt {
             writeln!(out, "{}", idx + 1).unwrap();
         }
-        writeln!(
-            out,
-            "{} --> {}",
-            timestamp(row.start),
-            timestamp(row.end.max(row.start + 0.001))
-        )
-        .unwrap();
+        // Work in whole milliseconds so a cue never rounds or clamps to zero length.
+        let start_ms = (row.start.max(0.0) * 1000.0).round();
+        let end_ms = (row.end.max(0.0) * 1000.0).round().max(start_ms + 1.0);
+        writeln!(out, "{} --> {}", timestamp(start_ms / 1000.0), timestamp(end_ms / 1000.0)).unwrap();
         if opts.include_speakers {
             let name = project.speaker_label(row.speaker);
             if vtt {
                 write!(out, "<v {}>", vtt_escape(&name)).unwrap();
             } else {
-                write!(out, "{}: ", name.replace(['\r', '\n'], " ")).unwrap();
+                write!(out, "{}: ", srt_text(&name.replace(['\r', '\n'], " "))).unwrap();
             }
         }
         if vtt {
@@ -267,6 +264,7 @@ pub fn render_subtitles(project: &Project, rows: &[TranscriptRow], opts: &Export
                 &row.text
                     .lines()
                     .filter(|l| !l.trim().is_empty())
+                    .map(srt_text)
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
@@ -274,6 +272,15 @@ pub fn render_subtitles(project: &Project, rows: &[TranscriptRow], opts: &Export
         out.push_str("\n\n");
     }
     out
+}
+
+/// SRT has no escapes, and readers take any line with "-->" for a timing line.
+fn srt_text(text: &str) -> String {
+    let mut text = text.to_string();
+    while text.contains("-->") {
+        text = text.replace("-->", "->");
+    }
+    text
 }
 
 fn vtt_escape(text: &str) -> String {
@@ -403,6 +410,8 @@ pub fn resize_rows(rows: &[TranscriptRow], max_chars: usize, max_dur: f64) -> Ve
     let mut out = Vec::new();
     for row in rows {
         let duration = (row.end - row.start).max(0.001);
+        // Zero-length or reversed lines get a tiny span so cues never end before they start.
+        let row_end = row.start + duration;
         let mut chunks = Vec::new();
         let mut line = String::new();
         let mut width = 0;
@@ -459,7 +468,7 @@ pub fn resize_rows(rows: &[TranscriptRow], max_chars: usize, max_dur: f64) -> Ve
                 t + duration * chunk.graphemes(true).count() as f64 / total_chars as f64
             };
             // A single word may span longer than the cap. Don't duplicate it.
-            let seg_end = next.min(t + max_dur).min(row.end);
+            let seg_end = next.min(t + max_dur).min(row_end);
             out.push(TranscriptRow {
                 start: t,
                 end: seg_end,
@@ -676,5 +685,74 @@ mod export_tests {
         assert_eq!(Project::load(&path)?.rows.len(), 1);
         assert_eq!(Project::open_or_import(&path)?.rows.len(), 1);
         Ok(())
+    }
+}
+
+/// Seeded property test: random rows, widths and durations must always give
+/// valid, in-order cues that keep every character and respect the limits.
+#[test]
+fn resized_subtitles_hold_their_limits_for_random_rows() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let tokens = ["hi", "okay,", "Zürich", "👍🏽", "a\"b", "supercalifragilisticexpialidocious-and-then-some",
+        "\n", "  ", "x", "東京", "-->", "<v>", "&"];
+    for case in 0..3000 {
+        let n_words = (next() % 25) as usize;
+        let text: String = (0..n_words)
+            .map(|_| tokens[(next() % tokens.len() as u64) as usize])
+            .collect::<Vec<_>>()
+            .join(" ");
+        let start = ((next() % 100_000) as f64 - 2_000.0) / 1000.0;
+        let end = start + ((next() % 40_000) as f64 - 2_000.0) / 1000.0;
+        let max_chars = (next() % 120) as usize;
+        let max_dur = (next() % 12_000) as f64 / 1000.0;
+        let row = TranscriptRow {
+            start, end, text: text.clone(), speaker: 0, source: "audio".into(),
+            needs_review: false, words: Vec::new(),
+        };
+        let cues = resize_rows(&[row], max_chars, max_dur);
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        let joined: String = cues.iter().map(|c| squash(&c.text)).collect();
+        assert_eq!(joined, squash(&text), "case {case}: text changed");
+        let mut last = f64::MIN;
+        for c in &cues {
+            let ctx = format!("case {case}: {c:?} from {start}..{end} chars {max_chars} dur {max_dur}");
+            assert!(c.text.graphemes(true).count() <= max_chars.max(20), "{ctx}: too wide");
+            assert!(!c.text.trim().is_empty(), "{ctx}: empty cue");
+            assert!(c.start >= last - 1e-9, "{ctx}: out of order");
+            assert!(c.start >= start - 1e-9, "{ctx}: starts before the line");
+            assert!(c.end > c.start, "{ctx}: ends before it starts");
+            if end > start {
+                assert!(c.end <= end + 1e-9, "{ctx}: ends after the line");
+                assert!(c.end - c.start <= max_dur.max(1.0) + 1e-6, "{ctx}: too long");
+            }
+            last = c.start;
+        }
+        let mut project = Project::new_empty("p".into());
+        project.rows = cues.clone();
+        for format in [ExportFormat::Srt, ExportFormat::Vtt] {
+            let opts = ExportOptions { format, ..ExportOptions::default() };
+            let out = render_subtitles(&project, &cues, &opts);
+            let blocks: Vec<&str> = out.trim_start_matches("WEBVTT\n\n").split("\n\n").filter(|b| !b.is_empty()).collect();
+            assert_eq!(blocks.len(), cues.len(), "case {case} {format:?}: cue count\n{out}");
+            for (i, b) in blocks.iter().enumerate() {
+                let mut lines = b.lines();
+                if format == ExportFormat::Srt {
+                    assert_eq!(lines.next(), Some((i + 1).to_string().as_str()), "case {case}");
+                }
+                let timing = lines.next().unwrap();
+                let (a, z) = timing.split_once(" --> ").unwrap();
+                assert!(a < z, "case {case} {format:?}: empty or reversed cue {timing}");
+                let body: Vec<&str> = lines.collect();
+                assert!(!body.is_empty() && body.iter().all(|l| !l.trim().is_empty()), "case {case} {format:?}: bad body {b:?}");
+                assert!(body.iter().all(|l| !l.contains("-->")), "case {case} {format:?}: arrow in text {b:?}");
+            }
+        }
     }
 }
