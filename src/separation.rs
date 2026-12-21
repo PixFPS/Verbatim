@@ -388,3 +388,55 @@ fn parakeet_local_audio() -> Result<()> {
     assert!(!out.segments.is_empty());
     Ok(())
 }
+
+/// Runs the whole per-track pipeline (ASR, diarization, optional separation)
+/// in Fast and Detailed mode and writes the rows to VERBATIM_BASELINE_OUT.
+/// Used to compare results before and after refactors.
+#[test]
+#[ignore = "requires local models, GPU, VERBATIM_TEST_WAV and VERBATIM_BASELINE_OUT"]
+fn pipeline_baseline() -> Result<()> {
+    let wav = std::env::var("VERBATIM_TEST_WAV")?;
+    let out = std::path::PathBuf::from(std::env::var("VERBATIM_BASELINE_OUT")?);
+    let audio = crate::audio::decode_wav_to_16k_mono(Path::new(&wav))?;
+    let cfg = TranscriptionConfig {
+        backend: AsrBackend::WhisperCpp,
+        model_id: "whisper-distil-large-v3".into(),
+        language: "en".into(),
+        translate: false,
+        initial_prompt: String::new(),
+        use_vad: true,
+        use_gpu: true,
+        cpu_threads: crate::compute::default_threads(),
+        word_timestamps: true,
+        api_profile: None,
+    };
+    for detailed in [false, true] {
+        let dir = out.join(if detailed { "detailed" } else { "fast" });
+        std::fs::create_dir_all(&dir)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let t = std::time::Instant::now();
+        let asr = transcribe_audio(&audio, &cfg, cancel.clone(), |_, _| {})?;
+        let words: Vec<WordTiming> = asr.segments.iter().flat_map(|s| s.words.clone()).collect();
+        let t_asr = t.elapsed().as_secs_f64();
+        let (spans, _) =
+            crate::diarize::diarize_audio(&audio, 0, cfg.cpu_threads, true, cancel.clone(), |_, _| {})?;
+        let t_dia = t.elapsed().as_secs_f64() - t_asr;
+        if detailed {
+            let repairs = refine(&audio, &spans, &cfg, cancel, |_, _| {})?;
+            std::fs::write(dir.join("track_1.overlap.json"), serde_json::to_vec(&repairs)?)?;
+        }
+        let rows = rows(&dir, "track_1", &words, &spans, 0)?;
+        let total = t.elapsed().as_secs_f64();
+        std::fs::write(dir.join("rows.json"), serde_json::to_vec_pretty(&rows)?)?;
+        let speakers: std::collections::BTreeSet<_> = rows.iter().map(|r| r.speaker).collect();
+        let summary = format!(
+            "rows={} words={} speakers={} asr={t_asr:.1}s diarize={t_dia:.1}s total={total:.1}s",
+            rows.len(),
+            rows.iter().map(|r| r.words.len()).sum::<usize>(),
+            speakers.len()
+        );
+        eprintln!("{}: {summary}", dir.display());
+        std::fs::write(dir.join("summary.txt"), summary)?;
+    }
+    Ok(())
+}
