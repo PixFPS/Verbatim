@@ -16,9 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
 </p>
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.10/Verbatim-Setup-0.1.10-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.11/Verbatim-Setup-0.1.11-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.10) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.11) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
 
 ![Review: transcript lines with named speakers](apps/verbatim/docs/screenshots/review.png)
 
@@ -89,7 +89,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.1.10-x64.exe'
+$file = 'Verbatim-Setup-0.1.11-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -99,7 +99,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.10-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.10
+gh attestation verify .\Verbatim-Setup-0.1.11-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.11
 ```
 
 ## Build from source
@@ -115,7 +115,7 @@ cargo test --release --locked --workspace
 cargo build --release --locked -p verbatim
 ```
 
-For a distributable build, use a clean Git checkout and Inno Setup 6. The [packaging script](apps/verbatim/installer/release.ps1) checks the source file list and [installer inputs](apps/verbatim/installer/Verbatim.iss), remaps local paths, runs the build and tests, then writes the executables and checksums to `apps/verbatim/dist`.
+For a distributable build, use a clean Git checkout and Inno Setup 6. The [packaging script](apps/verbatim/installer/release.ps1) checks the source file list and [installer inputs](apps/verbatim/installer/Verbatim.iss), remaps local paths, runs the build and tests, then writes the executables and checksums to `apps/verbatim/dist`. It rejects Whisper CMake builds that tune CPU instructions to the build host. Vulkan remains enabled.
 
 ```powershell
 ./apps/verbatim/installer/release.ps1 -CheckOnly
@@ -132,3 +132,5 @@ Verbatim's original code is available under [Zero-Clause BSD (0BSD)](LICENSE). Y
 | --- | --- |
 | [apps/verbatim](apps/verbatim) | The Verbatim app: interface, projects, exports, recorder, updater and installer. |
 | [crates/speech-core](crates/speech-core) | The speech engine: audio decoding, Whisper and ONNX transcription, speaker grouping, voice separation, GPU and CPU settings and model downloads. |
+
+For GPU release validation on a Windows machine with a supported GPU, pass an absolute Whisper model path and a short synthetic speech WAV as `-SmokeModel` and `-SmokeWav` to the packaging script. This runs the release executable and checks the process exit code. Keep stderr for evidence of the selected backend when running manually. Repeat on the downloaded release executable with `--smoke-whisper <model> <wav>` to cover the shipped bytes. Pass `--cpu` as a final argument when isolating a backend failure. The smoke command exits before opening settings, projects or the desktop window.

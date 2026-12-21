@@ -220,6 +220,42 @@ fn window_icon_decodes() {
 }
 
 fn main() -> eframe::Result<()> {
+    // Exercise the shipping executable without opening the UI or touching user data.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--smoke-whisper") {
+        let result = (|| -> anyhow::Result<()> {
+            let mut cfg = engines::TranscriptionConfig {
+                backend: models::AsrBackend::WhisperCpp,
+                model_id: String::new(),
+                language: "en".into(),
+                translate: false,
+                initial_prompt: String::new(),
+                use_vad: false,
+                use_gpu: true,
+                cpu_threads: 2,
+                word_timestamps: false,
+                api_profile: None,
+            };
+            let model = args.next().ok_or_else(|| anyhow::anyhow!("Missing Whisper model path"))?;
+            let audio = args.next().ok_or_else(|| anyhow::anyhow!("Missing smoke test WAV path"))?;
+            if let Some(mode) = args.next() {
+                anyhow::ensure!(mode == "--cpu", "Expected --cpu or no mode");
+                cfg.use_gpu = false;
+            }
+            let audio = speech_core::audio::decode_wav_to_16k_mono(std::path::Path::new(&audio))?;
+            let output = engines::whisper::transcribe_whisper(
+                &audio, std::path::Path::new(&model), &cfg,
+                Default::default(), &mut |_, _| {},
+            )?;
+            anyhow::ensure!(!output.segments.is_empty(), "Whisper produced no speech");
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(windows)]
     if !claim_single_instance("Local\\Verbatim.SingleInstance", 2000) {
         let paths = launch_paths(std::env::args().skip(1));

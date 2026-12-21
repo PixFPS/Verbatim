@@ -2,7 +2,9 @@
 param(
     [string]$TargetDir = 'C:\vt-public-build',
     [switch]$CheckOnly,
-    [string]$Compiler = 'iscc.exe'
+    [string]$Compiler = 'iscc.exe',
+    [string]$SmokeModel,
+    [string]$SmokeWav
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
@@ -69,6 +71,18 @@ cargo test --release --locked
 if ($LASTEXITCODE) { throw 'Tests failed.' }
 
 $exe = Join-Path $env:CARGO_TARGET_DIR 'release\verbatim.exe'
+$caches = @(Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'release\build') -Filter CMakeCache.txt -Recurse |
+    Where-Object { Select-String -Quiet -LiteralPath $_.FullName -Pattern '^CMAKE_PROJECT_NAME:STATIC=whisper' })
+if (!$caches.Count -or ($caches | Where-Object {
+    !(Select-String -Quiet -LiteralPath $_.FullName -Pattern '^GGML_NATIVE:(BOOL|UNINITIALIZED)=OFF$')
+})) { throw 'Whisper CPU portability check failed. Use a fresh release target directory with GGML_NATIVE=OFF.' }
+if ($SmokeModel -or $SmokeWav) {
+    if (!$SmokeModel -or !$SmokeWav) { throw 'Provide both -SmokeModel and -SmokeWav.' }
+    $model = (Resolve-Path -LiteralPath $SmokeModel).Path
+    $wav = (Resolve-Path -LiteralPath $SmokeWav).Path
+    $smoke = Start-Process -FilePath $exe -ArgumentList @('--smoke-whisper', "`"$model`"", "`"$wav`"") -WindowStyle Hidden -Wait -PassThru
+    if ($smoke.ExitCode) { throw ('Packaged executable Whisper smoke failed: 0x{0:X8}' -f $smoke.ExitCode) }
+}
 Assert-PublicFile $exe
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 Copy-Item -LiteralPath $exe -Destination dist\Verbatim.exe -Force
