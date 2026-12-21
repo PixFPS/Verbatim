@@ -1,0 +1,30 @@
+[package]
+name = "speech-core"
+version = "0.1.0"
+edition = "2021"
+license = "0BSD"
+description = "App-neutral speech engine: decoding, VAD, ASR, speaker diarization and voice separation on GPU or CPU"
+
+[features]
+default = ["vulkan"]
+# whisper.cpp on the GPU through Vulkan. Apps forward their own `vulkan` feature here.
+vulkan = ["whisper-rs/vulkan"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+ort.workspace = true
+ndarray.workspace = true
+rustfft.workspace = true
+symphonia.workspace = true
+hound.workspace = true
+whisper-rs.workspace = true
+reqwest.workspace = true
+zip.workspace = true
+ring.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ort = { workspace = true, features = ["directml"] }

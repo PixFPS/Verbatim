@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" width="128" height="128" alt="Verbatim logo">
+  <img src="apps/verbatim/docs/logo.png" width="128" height="128" alt="Verbatim logo">
 </p>
 
 <h1 align="center">Verbatim</h1>
@@ -16,11 +16,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
 </p>
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.7/Verbatim-Setup-0.1.7-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.8/Verbatim-Setup-0.1.8-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.7) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.8) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
 
-![Review: transcript lines with named speakers](docs/screenshots/review.png)
+![Review: transcript lines with named speakers](apps/verbatim/docs/screenshots/review.png)
 
 **Local transcription is the default.** Choose a model once, then use it with local files offline. You only need an API key if you choose a provider that requires one.
 
@@ -48,7 +48,7 @@ When **Separate Speakers** is selected, **Fast** labels speakers and flags uncer
 
 Use **Mic Track** to label one checked track with your name. Unchecking that track clears the mic assignment. Verbatim transcribes each checked track once, keeps its audio separate, and shows all selected lines in time order in **Review**. If you select several non-mic tracks, speaker identification runs independently on each.
 
-![New Transcription dialog choosing the English track of a dual-language video](docs/screenshots/import-video.png)
+![New Transcription dialog choosing the English track of a dual-language video](apps/verbatim/docs/screenshots/import-video.png)
 
 ## Screenshots
 
@@ -56,15 +56,15 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 
 | Before naming | After naming |
 | --- | --- |
-| ![Review with generic voice labels](docs/screenshots/review-unnamed.png) | ![Review with speakers named Asuka, Shinji and Rei](docs/screenshots/review.png) |
+| ![Review with generic voice labels](apps/verbatim/docs/screenshots/review-unnamed.png) | ![Review with speakers named Asuka, Shinji and Rei](apps/verbatim/docs/screenshots/review.png) |
 
 | Export | Models |
 | --- | --- |
-| ![Export formats and preview](docs/screenshots/export.png) | ![Model downloads](docs/screenshots/models.png) |
+| ![Export formats and preview](apps/verbatim/docs/screenshots/export.png) | ![Model downloads](apps/verbatim/docs/screenshots/models.png) |
 
 | Add Audio | Settings |
 | --- | --- |
-| ![Add Audio](docs/screenshots/add-audio.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Add Audio](apps/verbatim/docs/screenshots/add-audio.png) | ![Settings](apps/verbatim/docs/screenshots/settings.png) |
 
 <sub>The sample project shows dialogue from Neon Genesis Evangelion, Episode 11, using the ADV Platinum DVD subtitle script. Only Asuka, Shinji and Rei's lines are included, and the timestamps are approximate.</sub>
 
@@ -72,13 +72,13 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 
 | Action | Behavior | Source |
 | --- | --- | --- |
-| Transcribe a local file | Whisper.cpp, Moonshine and Parakeet process samples locally. Speaker separation and voice activity detection also run locally. | [Engine selection](src/engines/mod.rs), [speaker separation](src/diarize/mod.rs), [voice detection](src/audio/vad.rs) |
-| Set up local transcription or download a model | The app requests files from Hugging Face or GitHub over HTTPS. First-time setup includes the Speaker Diarization Pack and Silero VAD. FFmpeg downloads only if you choose it and must match a pinned SHA-256 hash before it's unpacked. | [Setup](src/ui/setup.rs), [model URLs](src/models/mod.rs), [downloader](src/models/download.rs) |
-| Start the app | Unless you turn it off, the app asks GitHub's API for the latest release tag over HTTPS. The request has a `Verbatim/<version>` User-Agent and nothing else about you. A newer version shows a banner; nothing downloads until you click **Update Now**. Turn this off in the installer or in **Settings → Updates**. | [Update check](src/update.rs) |
-| Click Update Now | The app downloads that release's installer and `SHA256SUMS` from GitHub over HTTPS. The installer runs only if it matches its published hash, then reinstalls in the same folder and reopens Verbatim. Copies not installed with the installer open the release page instead. | [Update](src/update.rs) |
-| Choose the API backend | Audio chunks, the prompt and transcription options go to the active endpoint. This also applies to live preview and watched folders when the API backend is selected. | [Request construction](src/engines/cloud_api.rs), [job processing](src/worker/mod.rs) |
-| Import a URL | The app contacts the supplied URL or invokes yt-dlp. Downloaded files can remain in the temporary folder. | [URL import](src/ui/mod.rs) |
-| Save or export | Project data stays on disk. Exports can contain names, timestamps and transcript text. | [Storage](src/storage/mod.rs), [project files](src/project/mod.rs), [exports](src/project/export.rs) |
+| Transcribe a local file | Whisper.cpp, Moonshine and Parakeet process samples locally. Speaker separation and voice activity detection also run locally. | [Engine selection](crates/speech-core/src/engines/mod.rs), [speaker separation](crates/speech-core/src/diarize/mod.rs), [voice detection](crates/speech-core/src/audio/vad.rs) |
+| Set up local transcription or download a model | The app requests files from Hugging Face or GitHub over HTTPS. First-time setup includes the Speaker Diarization Pack and Silero VAD. FFmpeg downloads only if you choose it and must match a pinned SHA-256 hash before it's unpacked. | [Setup](apps/verbatim/src/ui/setup.rs), [model URLs](crates/speech-core/src/models/mod.rs), [downloader](crates/speech-core/src/models/download.rs) |
+| Start the app | Unless you turn it off, the app asks GitHub's API for the latest release tag over HTTPS. The request has a `Verbatim/<version>` User-Agent and nothing else about you. A newer version shows a banner; nothing downloads until you click **Update Now**. Turn this off in the installer or in **Settings → Updates**. | [Update check](apps/verbatim/src/update.rs) |
+| Click Update Now | The app downloads that release's installer and `SHA256SUMS` from GitHub over HTTPS. The installer runs only if it matches its published hash, then reinstalls in the same folder and reopens Verbatim. Copies not installed with the installer open the release page instead. | [Update](apps/verbatim/src/update.rs) |
+| Choose the API backend | Audio chunks, the prompt and transcription options go to the active endpoint. This also applies to live preview and watched folders when the API backend is selected. | [Request construction](crates/speech-core/src/engines/cloud_api.rs), [job processing](apps/verbatim/src/worker/mod.rs) |
+| Import a URL | The app contacts the supplied URL or invokes yt-dlp. Downloaded files can remain in the temporary folder. | [URL import](apps/verbatim/src/url_import.rs) |
+| Save or export | Project data stays on disk. Exports can contain names, timestamps and transcript text. | [Storage](apps/verbatim/src/storage/mod.rs), [project files](apps/verbatim/src/project/mod.rs), [exports](apps/verbatim/src/project/export.rs) |
 
 See [Security and privacy](SECURITY.md) for storage locations, limitations, and how to report a problem.
 
@@ -89,7 +89,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.1.7-x64.exe'
+$file = 'Verbatim-Setup-0.1.8-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -99,7 +99,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.7-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.7
+gh attestation verify .\Verbatim-Setup-0.1.8-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.8
 ```
 
 ## Build from source
@@ -111,17 +111,24 @@ $env:VULKAN_SDK = "C:\VulkanSDK\1.4.370.0"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
 $env:CMAKE_GENERATOR = "Ninja"
-cargo test --release --locked
-cargo build --release --locked
+cargo test --release --locked --workspace
+cargo build --release --locked -p verbatim
 ```
 
-For a distributable build, use a clean Git checkout and Inno Setup 6. The [packaging script](installer/release.ps1) checks the source file list and [installer inputs](installer/Verbatim.iss), remaps local paths, runs the build and tests, then writes the executables and checksums to `dist`.
+For a distributable build, use a clean Git checkout and Inno Setup 6. The [packaging script](apps/verbatim/installer/release.ps1) checks the source file list and [installer inputs](apps/verbatim/installer/Verbatim.iss), remaps local paths, runs the build and tests, then writes the executables and checksums to `apps/verbatim/dist`.
 
 ```powershell
-./installer/release.ps1 -CheckOnly
-./installer/release.ps1 -Compiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+./apps/verbatim/installer/release.ps1 -CheckOnly
+./apps/verbatim/installer/release.ps1 -Compiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 ```
 
 ## License
 
-Verbatim's original code is available under [Zero-Clause BSD (0BSD)](LICENSE). You can use, change, share, and sell it without attribution. [Bundled fonts](assets/fonts/OFL.txt) and [third-party components](THIRD-PARTY-NOTICES) have their own terms. Downloaded models and FFmpeg are governed by their publishers' licenses.
+Verbatim's original code is available under [Zero-Clause BSD (0BSD)](LICENSE). You can use, change, share, and sell it without attribution. [Bundled fonts](apps/verbatim/assets/fonts/OFL.txt) and [third-party components](apps/verbatim/THIRD-PARTY-NOTICES) have their own terms. Downloaded models and FFmpeg are governed by their publishers' licenses.
+
+## Repository layout
+
+| Folder | What it is |
+| --- | --- |
+| [apps/verbatim](apps/verbatim) | The Verbatim app: interface, projects, exports, recorder, updater and installer. |
+| [crates/speech-core](crates/speech-core) | The speech engine: audio decoding, Whisper and ONNX transcription, speaker grouping, voice separation, GPU and CPU settings and model downloads. |

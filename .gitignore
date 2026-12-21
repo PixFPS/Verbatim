@@ -1,6 +1,8 @@
 # Rust build artifacts & binaries
 /target/
+/apps/*/target/
 /dist/
+/apps/*/dist/
 **/*.rs.bk
 *.exe
 *.pdb
@@ -80,6 +82,6 @@ Thumbs.db
 *.key
 *.pfx
 *.p12
-!/assets/fonts/OFL.txt
-!/docs/screenshots/*.png
-!/docs/logo.png
+!/apps/verbatim/assets/fonts/OFL.txt
+!/apps/verbatim/docs/screenshots/*.png
+!/apps/verbatim/docs/logo.png

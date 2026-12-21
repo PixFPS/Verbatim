@@ -1,68 +1,31 @@
-[package]
-name = "verbatim"
-version = "0.1.7"
-edition = "2021"
-license = "0BSD"
-description = "A Windows desktop app for audio transcription, speaker labeling and subtitle export"
+[workspace]
+resolver = "2"
+members = ["crates/speech-core", "apps/verbatim"]
 
-[features]
-default = ["vulkan"]
-vulkan = ["whisper-rs/vulkan"]
-
-[dependencies]
-# Native GPU-accelerated GUI
-eframe = { version = "0.31", default-features = true }
-egui = "0.31"
-egui_extras = "0.31"
-image = { version = "0.25", default-features = false, features = ["png", "ico"] }
-
-# Local ASR: whisper.cpp (Vulkan GPU + CPU)
-whisper-rs = { version = "0.16" }
-
-# Local ONNX Runtime for Speaker Diarization (Pyannote + WeSpeaker), Silero VAD, and ONNX ASR (Parakeet/Moonshine)
-ort = { version = "2.0.0-rc.9", features = ["download-binaries"] }
-ndarray = "0.17"
-rustfft = "6.2"
-
-# Pure-Rust Audio Decoding, Resampling, Playback & Live Recording
-symphonia = { version = "0.5", features = ["all"] }
-hound = "3.5"
-cpal = "0.15"
-rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
-
-# Persistence & Storage (SQLite WAL)
-rusqlite = { version = "0.44", features = ["bundled"] }
+# One version of each shared library for every crate and app.
+[workspace.dependencies]
+speech-core = { path = "crates/speech-core", default-features = false }
+anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-
-# Networking (Model downloads + OpenAI/Groq/Custom Cloud APIs)
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
-
-# Archives & Exports (pure-Rust DOCX)
-zip = { version = "9.10", default-features = false, features = ["deflate"] }
-ring = "0.17"
-flate2 = "1.0"
-
-# OS Integration: File Dialogs, Folder Watch, Clipboard, Directories
-rfd = "0.15"
-notify = "7.0"
-arboard = "3.4"
-directories = "5.0"
-
-# Concurrency, Utilities & Logging
-crossbeam-channel = "0.5"
-parking_lot = "0.12"
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.11", features = ["v4", "serde"] }
-anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[target.'cfg(windows)'.dependencies]
-ort = { version = "=2.0.0-rc.15", features = ["directml"] }
-# Recycle Bin for deleted projects, the installer's update-check choice, and the
-# taskbar-sized window icon (raw-window-handle gives eframe's window handle).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
+ndarray = "0.17"
+rustfft = "6.2"
+symphonia = { version = "0.5", features = ["all"] }
+hound = "3.5"
+rodio = { version = "0.20", default-features = false }
+whisper-rs = "0.16"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+ring = "0.17"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+eframe = { version = "0.31" }
+egui = "0.31"
+rfd = "0.15"
+windows-sys = "0.59"
 raw-window-handle = "0.6"
 
 [profile.release]

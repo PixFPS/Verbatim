@@ -1,0 +1,60 @@
+[package]
+name = "verbatim"
+version = "0.1.8"
+edition = "2021"
+license = "0BSD"
+description = "A Windows desktop app for audio transcription, speaker labeling and subtitle export"
+
+[features]
+default = ["vulkan"]
+vulkan = ["speech-core/vulkan"]
+
+[dependencies]
+same-file = "1"
+tempfile = "3"
+unicode-segmentation = "1"
+# Shared speech engine: decoding, VAD, Whisper/ONNX ASR, diarization, separation
+speech-core.workspace = true
+
+# Native GPU-accelerated GUI
+eframe = { workspace = true, default-features = true }
+egui.workspace = true
+egui_extras = "0.31"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+# Playback, live recording and WAV writing
+hound.workspace = true
+cpal = "0.15"
+rodio = { workspace = true, features = ["symphonia-all"] }
+
+# Persistence & Storage (SQLite WAL)
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+
+# Networking (update check and in-app update)
+reqwest.workspace = true
+
+# Exports (pure-Rust DOCX)
+zip.workspace = true
+
+# OS Integration: File Dialogs, Folder Watch, Clipboard, Directories
+rfd.workspace = true
+notify = "7.0"
+arboard = "3.4"
+directories = "5.0"
+
+# Concurrency, Utilities & Logging
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+chrono.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Recycle Bin for deleted projects, the installer's update-check choice, and the
+# taskbar-sized window icon (raw-window-handle gives eframe's window handle).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+raw-window-handle.workspace = true

@@ -2,7 +2,7 @@
 
 ## Inspect the application
 
-Start at [main.rs](src/main.rs). The [interface](src/ui/mod.rs) creates jobs, the [worker](src/worker/mod.rs) extracts audio and writes project files, and the [engine selector](src/engines/mod.rs) decides which transcription backend receives the samples.
+Start at [main.rs](apps/verbatim/src/main.rs). The [interface](apps/verbatim/src/ui/mod.rs) creates jobs, the [worker](apps/verbatim/src/worker/mod.rs) extracts audio and writes project files, and the [engine selector](crates/speech-core/src/engines/mod.rs) decides which transcription backend receives the samples.
 
 - For local processing, download models first, use a local backend and open a file from disk. URL import and model downloads require network access.
 - API mode sends audio and the initial prompt to the selected provider. Check the active endpoint before recording, enabling live preview, or enabling Folder Watch. Remote API endpoints require HTTPS. Loopback servers can use HTTP. API redirects are disabled.

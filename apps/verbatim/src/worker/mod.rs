@@ -1,0 +1,900 @@
+use crate::audio::{extract_track_to_wav, write_wav_16k, TARGET_SAMPLE_RATE};
+use crate::diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, group_words_with_speakers, DiarizeCache};
+use crate::engines::{transcribe_audio, TranscriptionConfig};
+use speech_core::pipeline::{process_track, regroup_track, TrackOptions};
+use crate::models::download::{download_model, DownloadProgress};
+use crate::models::{find_spec, projects_dir};
+use crate::project::export::{export_new, ExportFormat, ExportOptions};
+use crate::project::{Project, TranscriptRow, WordTiming};
+use crate::storage::{AppSettings, FolderWatchConfig, JobStatus, TranscriptionJobRecord};
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use crossbeam_channel::{Receiver, Sender};
+mod watch;
+use notify::RecommendedWatcher;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+#[derive(Debug, Clone)]
+pub enum WorkerCommand {
+    RunJob {
+        job: TranscriptionJobRecord,
+        settings: AppSettings,
+        auto_export: Option<FolderWatchConfig>,
+    },
+    ReclusterProject {
+        project: Project,
+        new_speaker_count: usize,
+        threads: usize,
+        gpu: bool,
+    },
+    DownloadModel {
+        model_id: String,
+    },
+    LiveTranscribeChunk {
+        session: u64,
+        samples: Vec<f32>,
+        settings: AppSettings,
+    },
+    TranscribeRecordedAudio {
+        job: TranscriptionJobRecord,
+        samples: Vec<f32>,
+        settings: AppSettings,
+    },
+    CancelJob(String),
+    CancelDownload(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum WorkerEvent {
+    JobProgress {
+        job_id: String,
+        progress: f32,
+        stage: String,
+    },
+    JobFinished {
+        job: TranscriptionJobRecord,
+        project_path: PathBuf,
+    },
+    JobFailed {
+        job_id: String,
+        canceled: bool,
+        error: String,
+    },
+    ReclusterFinished {
+        project: Project,
+        message: String,
+    },
+    ReclusterFailed {
+        error: String,
+    },
+    DownloadProgress(DownloadProgress),
+    DownloadFinished {
+        model_id: String,
+    },
+    DownloadFailed {
+        model_id: String,
+        error: String,
+    },
+    LiveTranscriptUpdated {
+        session: u64,
+        text: String,
+    },
+    WatchError { generation: u64, error: String },
+    FolderWatchFileDetected {
+        generation: u64,
+        path: PathBuf,
+    },
+}
+
+pub struct WorkerHandle {
+    pub cmd_tx: Sender<WorkerCommand>,
+    pub evt_rx: Receiver<WorkerEvent>,
+    evt_tx: Sender<WorkerEvent>,
+    pub watch_generation: u64,
+    watcher: Option<RecommendedWatcher>,
+    watched_dir: Option<PathBuf>,
+}
+
+impl WorkerHandle {
+    pub fn spawn() -> Self {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<WorkerCommand>();
+        let (evt_tx, evt_rx) = crossbeam_channel::unbounded::<WorkerEvent>();
+
+        let evt_clone = evt_tx.clone();
+        thread::Builder::new()
+            .name("verbatim-dispatcher".into())
+            .spawn(move || dispatcher_loop(cmd_rx, evt_clone))
+            .expect("Failed to spawn worker dispatcher");
+
+        Self {
+            cmd_tx,
+            evt_rx,
+            evt_tx,
+            watch_generation: 0,
+            watcher: None,
+            watched_dir: None,
+        }
+    }
+
+}
+
+/// A file-name-safe stem for a project title. Windows 10 treats names like
+/// `CON.verbatim.json` as devices, so reserved names get an underscore.
+fn file_stem_for(title: &str) -> String {
+    let mut stem: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(40)
+        .collect();
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        stem.push('_');
+    }
+    if stem.is_empty() {
+        stem = "transcript".into();
+    }
+    stem
+}
+
+#[test]
+fn project_file_names_avoid_windows_device_names() {
+    for (title, stem) in [("con", "con_"), ("Aux", "Aux_"), ("COM1", "COM1_"), ("lpt9", "lpt9_"),
+        ("console", "console"), ("COM", "COM"), ("", "transcript"), ("a/b:c?.mp3", "a_b_c__mp3"),
+        ("Café – 会議", "Café___会議")] {
+        assert_eq!(file_stem_for(title), stem, "{title}");
+    }
+}
+
+pub fn is_supported_media(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "mp4" | "mkv" | "webm" | "mov" | "avi" | "wma"
+    )
+}
+
+fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>) {
+    let job_cancels = Arc::new(parking_lot::Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
+    let dl_cancels = Arc::new(parking_lot::Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
+
+    for cmd in cmd_rx {
+        match cmd {
+            WorkerCommand::CancelJob(id) => {
+                if let Some(flag) = job_cancels.lock().get(&id) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+            WorkerCommand::CancelDownload(id) => {
+                if let Some(flag) = dl_cancels.lock().get(&id) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+            WorkerCommand::DownloadModel { model_id } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                dl_cancels.lock().insert(model_id.clone(), cancel.clone());
+                let evt = evt_tx.clone();
+                let cancels_ref = dl_cancels.clone();
+                thread::spawn(move || {
+                    let res = if let Some(spec) = find_spec(&model_id) {
+                        download_model(&spec, cancel, |p: DownloadProgress| {
+                            let _ = evt.send(WorkerEvent::DownloadProgress(p));
+                        })
+                    } else {
+                        Err(anyhow!("Unknown model id '{model_id}'"))
+                    };
+                    cancels_ref.lock().remove(&model_id);
+                    match res {
+                        Ok(()) => {
+                            let _ = evt.send(WorkerEvent::DownloadFinished { model_id });
+                        }
+                        Err(e) => {
+                            let _ = evt.send(WorkerEvent::DownloadFailed {
+                                model_id,
+                                error: e.to_string(),
+                            });
+                        }
+                    }
+                });
+            }
+            WorkerCommand::RunJob {
+                job,
+                settings,
+                auto_export,
+            } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                job_cancels.lock().insert(job.id.clone(), cancel.clone());
+                let evt = evt_tx.clone();
+                let cancels_ref = job_cancels.clone();
+                thread::spawn(move || {
+                    let job_id = job.id.clone();
+                    match execute_transcription_job(&projects_dir(), job, &settings, auto_export.as_ref(), cancel.clone(), &evt) {
+                        Ok((finished_job, project_path)) => {
+                            let _ = evt.send(WorkerEvent::JobFinished {
+                                job: finished_job,
+                                project_path,
+                            });
+                        }
+                        Err(e) => {
+                            let canceled = cancel.load(Ordering::Relaxed);
+                            let _ = evt.send(WorkerEvent::JobFailed {
+                                job_id: job_id.clone(),
+                                canceled,
+                                error: e.to_string(),
+                            });
+                        }
+                    }
+                    cancels_ref.lock().remove(&job_id);
+                });
+            }
+            WorkerCommand::TranscribeRecordedAudio { job, samples, settings } => {
+                let evt = evt_tx.clone();
+                let job_id = job.id.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                job_cancels.lock().insert(job_id.clone(), cancel.clone());
+                let cancels_ref = job_cancels.clone();
+                thread::spawn(move || {
+                    if let Err(e) = write_wav_16k(Path::new(&job.source_path), &samples) {
+                        let _ = evt.send(WorkerEvent::JobFailed {
+                            job_id: job_id.clone(),
+                            canceled: false,
+                            error: e.to_string(),
+                        });
+                        cancels_ref.lock().remove(&job_id);
+                        return;
+                    }
+                    drop(samples);
+                    match execute_transcription_job(&projects_dir(), job, &settings, None, cancel.clone(), &evt) {
+                        Ok((finished_job, project_path)) => {
+                            let _ = evt.send(WorkerEvent::JobFinished {
+                                job: finished_job,
+                                project_path,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = evt.send(WorkerEvent::JobFailed {
+                                job_id: job_id.clone(),
+                                canceled: cancel.load(Ordering::Relaxed),
+                                error: e.to_string(),
+                            });
+                        }
+                    }
+                    cancels_ref.lock().remove(&job_id);
+                });
+            }
+            WorkerCommand::ReclusterProject {
+                project,
+                new_speaker_count,
+                threads,
+                gpu,
+            } => {
+                let evt = evt_tx.clone();
+                thread::spawn(move || {
+                    match execute_recluster(project, new_speaker_count, threads, gpu) {
+                        Ok((updated, msg)) => {
+                            let _ = evt.send(WorkerEvent::ReclusterFinished {
+                                project: updated,
+                                message: msg,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = evt.send(WorkerEvent::ReclusterFailed {
+                                error: e.to_string(),
+                            });
+                        }
+                    }
+                });
+            }
+            WorkerCommand::LiveTranscribeChunk { session, samples, settings } => {
+                // Guard against thread/VRAM pileup: only 1 live chunk runs at a time!
+                static LIVE_BUSY: AtomicBool = AtomicBool::new(false);
+                if LIVE_BUSY
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    continue;
+                }
+                let evt = evt_tx.clone();
+                thread::spawn(move || {
+                    struct ResetGuard;
+                    impl Drop for ResetGuard {
+                        fn drop(&mut self) {
+                            LIVE_BUSY.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    let _guard = ResetGuard;
+                    let cfg = TranscriptionConfig {
+                        backend: settings.default_backend,
+                        model_id: settings.default_model_id.clone(),
+                        language: settings.default_language.clone(),
+                        translate: false,
+                        initial_prompt: settings.default_initial_prompt.clone(),
+                        use_vad: false,
+                        use_gpu: settings.use_gpu,
+                        cpu_threads: settings.cpu_threads,
+                        word_timestamps: false,
+                        api_profile: settings.api_profiles.get(settings.active_api_profile).cloned(),
+                    };
+                    if let Ok(out) = transcribe_audio(&samples, &cfg, Arc::new(AtomicBool::new(false)), |_, _| {}) {
+                        let text = out
+                            .segments
+                            .into_iter()
+                            .map(|s| s.text)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let _ = evt.send(WorkerEvent::LiveTranscriptUpdated { session, text });
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn track_plan(job: &TranscriptionJobRecord) -> Result<Vec<(usize, String)>> {
+    let mut plan = Vec::new();
+    if let Some(i) = job.mic_track {
+        plan.push((i, "mic".into()));
+    }
+    for &i in &job.audio_tracks {
+        if plan.iter().any(|(index, _)| *index == i) {
+            continue;
+        }
+        let source = if job.audio_tracks.len() == 1 {
+            "audio".to_owned()
+        } else {
+            format!("track_{}", i + 1)
+        };
+        plan.push((i, source));
+    }
+    if plan.is_empty() {
+        return Err(anyhow!("Select at least one audio track."));
+    }
+    Ok(plan)
+}
+
+#[test]
+fn selected_streams_are_independent_and_the_mic_runs_once() {
+    let mut job = TranscriptionJobRecord::new("test".into(), "test.mp4".into(), &AppSettings::default());
+    job.audio_tracks = vec![1, 3, 4];
+    job.mic_track = Some(3);
+    assert_eq!(track_plan(&job).unwrap(), [
+        (3, "mic".into()), (1, "track_2".into()), (4, "track_5".into())
+    ]);
+    job.audio_tracks.clear();
+    assert_eq!(track_plan(&job).unwrap(), [(3, "mic".into())]);
+    job.mic_track = None;
+    assert!(track_plan(&job).is_err());
+}
+
+#[test]
+fn legacy_job_preserves_the_original_track_on_retry() {
+    let job = TranscriptionJobRecord::new("test".into(), "test.mp4".into(), &AppSettings::default());
+    let mut legacy = serde_json::to_value(job).unwrap();
+    legacy.as_object_mut().unwrap().remove("audio_tracks");
+    legacy["audio_track"] = 2.into();
+    legacy["mic_track"] = 0.into();
+    let job = serde_json::from_value(legacy).unwrap();
+    assert_eq!(track_plan(&job).unwrap(), [(0, "mic".into()), (2, "audio".into())]);
+}
+
+fn append_track(project: &mut Project, source: &str, mic_label: &str, mut rows: Vec<TranscriptRow>) {
+    let mut keys: Vec<_> = rows.iter().map(|row| row.speaker).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        keys.push(0);
+    }
+    let offset = project.names.len();
+    for row in &mut rows {
+        row.speaker = offset + keys.binary_search(&row.speaker).unwrap();
+    }
+    for i in 0..keys.len() {
+        let label = if source == "mic" {
+            if mic_label.trim().is_empty() { "Me".into() } else { mic_label.trim().to_owned() }
+        } else if let Some(number) = source.strip_prefix("track_") {
+            if keys.len() == 1 { format!("Track {number}") }
+            else { format!("Track {number} · Voice {}", i + 1) }
+        } else {
+            String::new()
+        };
+        project.names.push(label);
+    }
+    project.rows.extend(rows);
+}
+
+fn execute_transcription_job(
+    projects_root: &Path,
+    mut job: TranscriptionJobRecord,
+    settings: &AppSettings,
+    auto_export: Option<&FolderWatchConfig>,
+    cancel: Arc<AtomicBool>,
+    evt_tx: &Sender<WorkerEvent>,
+) -> Result<(TranscriptionJobRecord, PathBuf)> {
+    let emit = |p: f32, stage: &str| {
+        let _ = evt_tx.send(WorkerEvent::JobProgress {
+            job_id: job.id.clone(),
+            progress: p,
+            stage: stage.to_string(),
+        });
+    };
+
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
+    let src = PathBuf::from(&job.source_path);
+    if !src.exists() {
+        return Err(anyhow!("Source file does not exist: {}", src.display()));
+    }
+
+    let tracks = track_plan(&job)?;
+    let tag = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let safe_stem = file_stem_for(&job.title);
+    // Only the newly allocated output directory belongs to this attempt.
+    // Input audio (including saved recordings) stays available for retries.
+    let pending = tempfile::Builder::new()
+        .prefix(&format!("{tag}_{safe_stem}_"))
+        .rand_bytes(8)
+        .tempdir_in(projects_root)?;
+    let project_folder = pending.path().to_path_buf();
+
+    let mut project = Project::new_empty(job.title.clone());
+    // append_track creates the first speaker, including the mic when selected.
+    project.names.clear();
+    let mut duration_secs = 0.0_f64;
+    let cfg = TranscriptionConfig {
+        backend: job.backend,
+        model_id: job.model_id.clone(),
+        language: job.language.clone(),
+        translate: job.task_translate,
+        initial_prompt: job.initial_prompt.clone(),
+        use_vad: job.use_vad,
+        use_gpu: settings.use_gpu,
+        cpu_threads: settings.cpu_threads,
+        word_timestamps: settings.word_timestamps || job.diarize,
+        api_profile: settings.api_profiles.get(settings.active_api_profile).cloned(),
+    };
+
+    // Decode one selected stream at a time. Never feed audio from another stream
+    // to the recognizer or reuse a speaker identity across independent tracks.
+    for (position, (index, source)) in tracks.iter().enumerate() {
+        let progress = |p: f32, stage: &str| {
+            let overall = (position as f32 + p.clamp(0.0, 1.0)) / tracks.len() as f32;
+            emit(overall * 0.97, &format!("Track {} · {stage}", index + 1));
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("Canceled"));
+        }
+        progress(0.0, "Extracting audio…");
+        let wav = project_folder.join(format!("{source}.wav"));
+        let samples = extract_track_to_wav(&src, *index, &wav, &settings.ffmpeg_override)?;
+        anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
+        duration_secs = duration_secs.max(samples.len() as f64 / TARGET_SAMPLE_RATE as f64);
+        project.audio_sources.insert(source.clone(), wav);
+        // The speaker count includes the mic, which is its own track.
+        let speaker_count = if job.mic_track.is_some() && job.audio_tracks.len() == 1 && job.speaker_count > 1 {
+            job.speaker_count - 1
+        } else {
+            job.speaker_count
+        };
+        let opts = TrackOptions {
+            identify: job.diarize && source != "mic",
+            speaker_count,
+            separation: job.separation,
+            cpu_threads: settings.cpu_threads,
+            use_gpu: settings.use_gpu,
+        };
+        let out = process_track(&samples, &cfg, &opts, &project_folder, source, cancel.clone(), |p, s| {
+            progress(0.1 + 0.9 * p, s)
+        })?;
+        project.model_name = Some(out.model_label);
+        if project.language.is_none() || source != "mic" && position == 1 && job.mic_track.is_some() {
+            project.language = out.detected_language;
+        }
+        append_track(&mut project, source, &job.mic_label, out.rows);
+    }
+    project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
+    // Keep the count the user asked for, so Change Count starts from it.
+    project.expected_speakers = if job.diarize && job.speaker_count > 0 && job.audio_tracks.len() <= 1 {
+        job.speaker_count
+    } else {
+        project.names.len().max(1)
+    };
+    project.duration_secs = Some(duration_secs);
+    job.duration_secs = Some(duration_secs);
+    let project_path = project_folder.join(format!("{safe_stem}.verbatim.json"));
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
+    project.path = Some(project_path.clone());
+    project.save()?;
+    let _ = pending.keep();
+
+    // Handle Folder Watch auto-export if triggered by watcher
+    let mut export_errors = Vec::new();
+    if let Some(fw) = auto_export {
+        let out_dir = if fw.output_dir.trim().is_empty() {
+            src.parent().map(Path::to_path_buf).unwrap_or(project_folder.clone())
+        } else {
+            let p = PathBuf::from(fw.output_dir.trim());
+            let _ = std::fs::create_dir_all(&p);
+            p
+        };
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or(&safe_stem);
+        let formats = [
+            (fw.export_txt, ExportFormat::Txt),
+            (fw.export_srt, ExportFormat::Srt),
+            (fw.export_vtt, ExportFormat::Vtt),
+            (fw.export_json, ExportFormat::Json),
+        ];
+        for (enabled, fmt) in formats {
+            if enabled {
+                let mut opts = ExportOptions::default();
+                opts.format = fmt;
+                let dest = out_dir.join(format!("{stem}.{}", fmt.extension()));
+                if let Err(error) = export_new(&project, &dest, &opts) {
+                    export_errors.push(format!("{}: {error}", dest.display()));
+                }
+            }
+        }
+    }
+
+    job.status = JobStatus::Completed;
+    job.progress = 1.0;
+    job.stage = "Completed".to_string();
+    if !export_errors.is_empty() {
+        job.error = Some(format!("Transcript saved. Auto-export failed: {}", export_errors.join("; ")));
+    }
+    job.project_path = Some(project_path.to_string_lossy().to_string());
+    job.finished_at = Some(Utc::now());
+    Ok((job, project_path))
+}
+
+/// Rebuild each selected stream using only its own audio and word timings.
+fn recluster_tracks(
+    mut project: Project,
+    dir: &Path,
+    count: usize,
+    threads: usize,
+    gpu: bool,
+) -> Result<(Project, String)> {
+    let old_rows = std::mem::take(&mut project.rows);
+    let old_names = std::mem::take(&mut project.names);
+    if project.audio_sources.contains_key("mic") || old_rows.iter().any(|r| r.source == "mic") {
+        let mic = old_rows.iter().filter(|r| r.source == "mic").cloned().collect();
+        let name = old_names.first().map(String::as_str).unwrap_or("Me");
+        append_track(&mut project, "mic", name, mic);
+    }
+    for number in project.numbered_tracks() {
+        let source = format!("track_{number}");
+        let (rows, _) = regroup_track(dir, &source, count, threads, gpu, || {
+            project.resolve_audio_path(&source)
+                .ok_or_else(|| anyhow!("Could not find audio for track {number}"))
+        })?;
+        let offset = project.names.len();
+        append_track(&mut project, &source, "", rows);
+        let mut previous: Vec<_> = old_rows.iter()
+            .filter(|r| r.source == source).map(|r| r.speaker).collect();
+        previous.sort_unstable();
+        previous.dedup();
+        for (name, old) in project.names[offset..].iter_mut().zip(previous) {
+            if let Some(custom) = old_names.get(old) {
+                if !custom.starts_with(&format!("Track {number}")) {
+                    name.clone_from(custom);
+                }
+            }
+        }
+    }
+    project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
+    project.expected_speakers = project.names.len();
+    Ok((project, "Rebuilt voice groups for each audio track.".into()))
+}
+
+fn execute_recluster(
+    mut project: Project,
+    new_speaker_count: usize,
+    threads: usize,
+    gpu: bool,
+) -> Result<(Project, String)> {
+    let dir = project
+        .path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| anyhow!("Project has no folder on disk"))?
+        .to_path_buf();
+
+    if !project.numbered_tracks().is_empty() {
+        return recluster_tracks(project, &dir, new_speaker_count, threads, gpu);
+    }
+    if project.audio_sources.len() == 1 && project.audio_sources.contains_key("mic") {
+        return Ok((project, "The microphone is already labeled as one speaker.".into()));
+    }
+    let cache_path = dir.join("diarize_cache.json");
+    // Legacy compact projects use their own microphone track label.
+    let legacy_mic = project.is_vdesk_format.then(|| {
+        project.rows.iter().map(|r| r.source.as_str()).find(|s| {
+            !matches!(*s, "audio" | "discord" | "mix" | "mic")
+                && crate::project::valid_source_name(s)
+                && dir.join(format!("{s}.words.json")).is_file()
+        })
+    }).flatten();
+    // The mic is a separate speaker, independent of call clustering. Keep
+    // its reviewed rows even if the cached word timings have been removed.
+    let mut mic_rows: Vec<_> = project.rows.iter()
+        .filter(|r| r.source == "mic" || Some(r.source.as_str()) == legacy_mic)
+        .cloned().collect();
+    for row in &mut mic_rows {
+        row.speaker = 0;
+    }
+    let has_mic = !mic_rows.is_empty() || project.audio_sources.contains_key("mic")
+        || dir.join("mic.words.json").exists() || legacy_mic.is_some();
+    let call_speakers = if has_mic && new_speaker_count > 1 {
+        new_speaker_count - 1
+    } else {
+        new_speaker_count
+    };
+
+    let spans = if cache_path.exists() {
+        let cache: DiarizeCache = serde_json::from_str(&std::fs::read_to_string(&cache_path)?)?;
+        cluster_from_cache(&cache, call_speakers, DEFAULT_VOICE_DISTANCE)?
+    } else {
+        // Run diarization fresh on the project's primary audio track and cache it!
+        let audio_path = project
+            .resolve_audio_path("audio")
+            .or_else(|| project.resolve_audio_path("discord"))
+            .ok_or_else(|| anyhow!("Could not locate project audio WAV for re-clustering"))?;
+        let samples = crate::audio::decode_wav_to_16k_mono(&audio_path)?;
+        let (spans, cache) = diarize_audio(
+            &samples,
+            call_speakers,
+            threads,
+            gpu,
+            Arc::new(AtomicBool::new(false)),
+            |_, _| {},
+        )?;
+        let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
+        spans
+    };
+
+    // Load cached words if present, otherwise reconstruct from current rows
+    let words: Vec<WordTiming> = if dir.join("audio.words.json").exists() {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("audio.words.json"))?)?
+    } else if dir.join("discord.words.json").exists() {
+        // VoiceDesk compact format: [[start, end, word], ...]
+        let raw: Vec<(f64, f64, String)> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("discord.words.json"))?)?;
+        raw.into_iter()
+            .map(|(s, e, text)| WordTiming {
+                start: s,
+                end: e,
+                text,
+                probability: None,
+            })
+            .collect()
+    } else {
+        project
+            .rows
+            .iter()
+            .filter(|r| r.source != "mic" && Some(r.source.as_str()) != legacy_mic)
+            .flat_map(|r| {
+                if !r.words.is_empty() {
+                    r.words.clone()
+                } else {
+                    crate::engines::whisper::estimate_word_timings(&r.text, r.start, r.end)
+                }
+            })
+            .collect()
+    };
+
+    let primary_src = if dir.join("discord.wav").exists() {
+        "discord"
+    } else {
+        "audio"
+    };
+    let offset = if has_mic { 1 } else { 0 };
+    let mut rows = crate::separation::rows(&dir, primary_src, &words, &spans, offset)?;
+
+    if !mic_rows.is_empty() {
+        rows.extend(mic_rows);
+    } else if dir.join("mic.words.json").exists() {
+        let mw: Vec<WordTiming> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("mic.words.json"))?)?;
+        rows.extend(group_words_with_speakers(&mw, "mic", None, 0));
+    } else if let Some(source) = legacy_mic {
+        let raw: Vec<(f64, f64, String)> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{source}.words.json")))?)?;
+        let mw: Vec<WordTiming> = raw
+            .into_iter()
+            .map(|(s, e, text)| WordTiming {
+                start: s,
+                end: e,
+                text,
+                probability: None,
+            })
+            .collect();
+        rows.extend(group_words_with_speakers(&mw, source, None, 0));
+    }
+
+    rows.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut unique_keys: Vec<usize> = rows.iter().map(|r| r.speaker).collect();
+    unique_keys.sort_unstable();
+    unique_keys.dedup();
+    // A silent microphone still owns its name slot on subsequent regroupings.
+    if has_mic && !unique_keys.contains(&0) {
+        unique_keys.insert(0, 0);
+    }
+    let old_names = project.names.clone();
+    let names: Vec<String> = unique_keys
+        .iter()
+        .enumerate()
+        .map(|(idx, &k)| {
+            if k == 0 && has_mic {
+                old_names.first().cloned().unwrap_or_else(|| "Me".to_string())
+            } else {
+                old_names.get(idx).cloned().unwrap_or_default()
+            }
+        })
+        .collect();
+    for r in &mut rows {
+        if let Some(pos) = unique_keys.iter().position(|&k| k == r.speaker) {
+            r.speaker = pos;
+        }
+    }
+
+    project.expected_speakers = if new_speaker_count > 0 {
+        new_speaker_count
+    } else {
+        names.len()
+    };
+    project.names = names;
+    project.rows = rows;
+
+    let msg = if new_speaker_count > project.names.len() {
+        format!(
+            "Found {} distinct voices, not {new_speaker_count}. The others spoke too little to tell apart.",
+            project.names.len()
+        )
+    } else {
+        format!(
+            "Rebuilt voice groups: {} speakers across {} lines.",
+            project.names.len(),
+            project.rows.len()
+        )
+    };
+    Ok((project, msg))
+}
+
+#[test]
+fn canceled_recording_keeps_its_source_for_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("recording.wav");
+    let settings = AppSettings::default();
+    let job = TranscriptionJobRecord::new("test".into(), path.to_string_lossy().into_owned(), &settings);
+    let worker = WorkerHandle::spawn();
+    let id = job.id.clone();
+    worker.cmd_tx.send(WorkerCommand::TranscribeRecordedAudio {
+        job, settings, samples: vec![0.0; 16000 * 30],
+    })?;
+    worker.cmd_tx.send(WorkerCommand::CancelJob(id.clone()))?;
+    let event = worker.evt_rx.recv_timeout(std::time::Duration::from_secs(10))?;
+    assert!(matches!(event, WorkerEvent::JobFailed { ref job_id, canceled: true, .. } if job_id == &id), "{event:?}");
+    assert_eq!(crate::audio::decode_wav_to_16k_mono(&path)?.len(), 16000 * 30);
+    Ok(())
+}
+
+#[test]
+fn failed_job_removes_only_its_partial_output() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.wav");
+    write_wav_16k(&input, &[0.0; 16000])?;
+    let settings = AppSettings::default();
+    let mut job = TranscriptionJobRecord::new("test".into(), input.to_string_lossy().into_owned(), &settings);
+    job.model_id = "missing-test-model".into();
+    job.diarize = false;
+    job.use_vad = false;
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let result = execute_transcription_job(dir.path(), job, &settings, None, Arc::new(AtomicBool::new(false)), &tx);
+    assert!(result.is_err());
+    assert!(!rx.is_empty());
+    assert!(input.is_file());
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed Whisper model and VERBATIM_TEST_WAV"]
+fn watched_job_preserves_project_and_reports_export_collision() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.wav");
+    std::fs::copy(std::env::var("VERBATIM_TEST_WAV")?, &input)?;
+    let existing = dir.path().join("source.txt");
+    std::fs::write(&existing, "manual edits")?;
+    let settings = AppSettings::default();
+    let mut job = TranscriptionJobRecord::new("test".into(), input.to_string_lossy().into_owned(), &settings);
+    job.model_id = "whisper-distil-large-v3".into();
+    job.diarize = false;
+    job.use_vad = false;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let config = FolderWatchConfig { enabled: true, ..Default::default() };
+    let (finished, path) = execute_transcription_job(
+        dir.path(), job, &settings, Some(&config), Arc::new(AtomicBool::new(false)), &tx,
+    )?;
+    assert_eq!(finished.status, JobStatus::Completed);
+    assert!(finished.error.unwrap_or_default().contains("source.txt"));
+    assert_eq!(std::fs::read_to_string(existing)?, "manual edits");
+    assert!(std::fs::metadata(dir.path().join("source.srt"))?.len() > 0);
+    let project = Project::load(&path)?;
+    assert!(!project.rows.is_empty());
+    assert!(project.audio_sources.values().all(|p| p.exists()));
+    assert_eq!(crate::project::deletion_target(&path, dir.path())?, path.parent().unwrap());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed Whisper and diarization models and VERBATIM_TEST_WAV"]
+fn unicode_paths_and_device_name_titles_transcribe_and_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Café – 会議 (1)");
+    std::fs::create_dir_all(&folder)?;
+    let input = folder.join("con.wav");
+    std::fs::copy(std::env::var("VERBATIM_TEST_WAV")?, &input)?;
+    let projects = dir.path().join("projects ü");
+    std::fs::create_dir_all(&projects)?;
+    let settings = AppSettings::default();
+    let mut job = TranscriptionJobRecord::new("con".into(), input.to_string_lossy().into_owned(), &settings);
+    job.model_id = "whisper-distil-large-v3".into();
+    job.diarize = true;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let (finished, path) = execute_transcription_job(
+        &projects, job, &settings, None, Arc::new(AtomicBool::new(false)), &tx,
+    )?;
+    assert_eq!(finished.status, JobStatus::Completed);
+    assert_eq!(path.file_name().unwrap(), "con_.verbatim.json");
+    let project = Project::load(&path)?;
+    assert!(!project.rows.is_empty() && project.names.len() >= 1);
+    assert!(project.audio_sources.values().all(|p| p.exists()));
+    assert_eq!(crate::project::deletion_target(&path, &projects)?, path.parent().unwrap());
+    Ok(())
+}
+
+#[test]
+fn regroup_keeps_reviewed_mic_lines_and_silent_mic_name_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = DiarizeCache {
+        num_chunks: 0, num_frames: 0, num_local_speakers: 0,
+        window_size: 0, window_shift: 0, receptive_field_size: 0,
+        receptive_field_shift: 1, sample_rate: 16000, audio_len: 32000,
+        has_last_chunk: false, labels_flat: vec![], speakers_per_frame: vec![],
+        chunk_speaker_pairs: vec![], embeddings: vec![],
+    };
+    std::fs::write(dir.path().join("diarize_cache.json"), serde_json::to_vec(&cache)?)?;
+    let mut p = Project::new_empty("test".into());
+    p.path = Some(dir.path().join("test.verbatim.json"));
+    p.names = vec!["Mic label".into(), "Call label".into()];
+    for (speaker, source) in ["mic", "audio"].iter().enumerate() {
+        p.audio_sources.insert(source.to_string(), dir.path().join(format!("{source}.wav")));
+        p.rows.push(TranscriptRow {
+            start: speaker as f64, end: speaker as f64 + 0.5,
+            text: format!("reviewed {source}"), source: source.to_string(),
+            speaker, needs_review: true, words: vec![],
+        });
+    }
+    let (mut result, _) = execute_recluster(p, 2, 1, false)?;
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(result.rows[0].text, "reviewed mic");
+    assert!(result.rows[0].needs_review);
+    assert_eq!(result.speaker_label(result.rows[1].speaker), "Call label");
+    result.rows.remove(0);
+    for _ in 0..2 {
+        (result, _) = execute_recluster(result, 2, 1, false)?;
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.speaker_label(result.rows[0].speaker), "Call label");
+        assert_eq!(result.speaker_label(0), "Mic label");
+    }
+    Ok(())
+}
