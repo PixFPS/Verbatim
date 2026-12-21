@@ -1948,4 +1948,92 @@ mod tests {
         assert_eq!(wb.project.as_ref().unwrap().names.len(), 2);
         assert_eq!(wb.sample_picks.len(), 2);
     }
+
+    /// Seeded property test: any mix of edits, merges and voice merges undoes
+    /// and redoes to exactly the states the user saw, and speakers stay valid.
+    #[test]
+    fn random_edit_sessions_undo_and_redo_exactly() {
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let snap = |wb: &WorkbenchState| {
+            let p = wb.project.as_ref().unwrap();
+            format!("{:?}|{:?}", p.rows, p.names)
+        };
+        let words = ["hello", "Bob", "bye", "é", "👍", "", " "];
+        for case in 0..400 {
+            let mut wb = bench();
+            let mut past: Vec<String> = Vec::new();
+            let mut future: Vec<String> = Vec::new();
+            for step in 0..60 {
+                let before = snap(&wb);
+                let undo_len = wb.undo_stack.len();
+                let n_rows = wb.project.as_ref().unwrap().rows.len();
+                let n_names = wb.project.as_ref().unwrap().names.len();
+                let op = next() % 8;
+                match op {
+                    0 | 1 if n_rows > 0 => {
+                        let i = (next() as usize) % n_rows;
+                        let text = format!("{} {}", words[(next() % 7) as usize], words[(next() % 7) as usize]);
+                        wb.apply_row_changes(&[i], None, Some(text), next() % 2 == 0);
+                    }
+                    2 if n_rows > 0 && n_names > 0 => {
+                        let ids: Vec<usize> = (0..n_rows).filter(|_| next() % 2 == 0).collect();
+                        wb.apply_row_changes(&ids, Some((next() as usize) % n_names), None, true);
+                    }
+                    3 if n_rows > 0 => {
+                        wb.selected_rows = (0..n_rows).filter(|_| next() % 3 == 0).collect();
+                        wb.merge_selected_rows();
+                    }
+                    4 if n_names > 1 => {
+                        let a = (next() as usize) % n_names;
+                        let b = (next() as usize) % n_names;
+                        wb.merge_duplicate_speaker(a, b);
+                    }
+                    5 => {
+                        wb.filter_speaker = if n_names > 0 && next() % 2 == 0 { Some((next() as usize) % n_names) } else { None };
+                        wb.search_query = words[(next() % 4) as usize].into();
+                        wb.replace_with = words[(next() % 7) as usize].into();
+                        wb.replace_all_matches();
+                    }
+                    0..=4 => {}
+                    6 => {
+                        let had = !past.is_empty();
+                        wb.undo();
+                        if had {
+                            future.push(before.clone());
+                            let expected = past.pop().unwrap();
+                            assert_eq!(snap(&wb), expected, "case {case} step {step}: undo");
+                        } else {
+                            assert_eq!(snap(&wb), before, "case {case} step {step}: empty undo changed state");
+                        }
+                    }
+                    _ => {
+                        let had = !future.is_empty();
+                        wb.redo();
+                        if had {
+                            past.push(before.clone());
+                            let expected = future.pop().unwrap();
+                            assert_eq!(snap(&wb), expected, "case {case} step {step}: redo");
+                        } else {
+                            assert_eq!(snap(&wb), before, "case {case} step {step}: empty redo changed state");
+                        }
+                    }
+                }
+                if op < 6 && wb.undo_stack.len() > undo_len {
+                    past.push(before);
+                    future.clear();
+                } else if op < 6 {
+                    assert_eq!(snap(&wb), before, "case {case} step {step}: change without an undo step (op {op})");
+                }
+                let p = wb.project.as_ref().unwrap();
+                assert!(p.rows.iter().all(|r| r.speaker < p.names.len().max(1)), "case {case} step {step}: speaker out of range (op {op})");
+                assert!(wb.selected_rows.iter().all(|&i| i < p.rows.len()), "case {case} step {step}: stale selection (op {op})");
+            }
+        }
+    }
 }

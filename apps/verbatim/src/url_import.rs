@@ -161,9 +161,11 @@ fn safe_file_title(raw: &str) -> Option<String> {
     // Windows checks the part before the first dot, ignoring trailing spaces.
     let base = upper.split('.').next().unwrap_or("").trim_end();
     let reserved = matches!(base, "CON" | "PRN" | "AUX" | "NUL")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit());
+        || ((base.starts_with("COM") || base.starts_with("LPT")) && {
+            // Windows 10 and Server 2022 also reserve the superscript digits ¹ ² ³.
+            let mut rest = base[3..].chars();
+            matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+        });
     // The suffix must go on the device part: "LPT1.final_" is still a device.
     Some(if reserved { format!("{}_{}", &title[..base.len()], &title[base.len()..]) } else { title })
 }
@@ -321,6 +323,11 @@ fn http_import_saves_media_and_rejects_web_pages() {
 #[cfg(windows)]
 #[test]
 fn cleaned_titles_are_real_windows_file_names() {
+    // Reserved on older Windows even where this machine accepts them.
+    for name in ["lpt³", "COM¹", "com² .x", "LPT1"] {
+        let title = safe_file_title(name).unwrap();
+        assert!(title.to_ascii_uppercase().split('.').next().unwrap().trim_end().ends_with('_'), "{name:?} -> {title:?}");
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
     let mut next = move || {
