@@ -19,8 +19,7 @@ use crate::project::export::ExportOptions;
 use crate::project::Project;
 use crate::storage::{AppSettings, JobStatus, Storage, TranscriptionJobRecord};
 use crate::theme::{
-    self, brand_text, install_fonts_and_theme, muted, BG, BORDER, CONTROL, INK, MUTED, PANEL,
-    PURPLE,
+    self, install_fonts_and_theme, muted, BG, BORDER, INK, MUTED, PANEL, PURPLE,
 };
 use crate::ui::add_audio::{show_add_audio_view, AddAudioAction, AddAudioMode};
 use crate::ui::dialogs::{NewTranscriptionDialog, UrlImportDialog, VoiceCountDialog};
@@ -176,19 +175,6 @@ pub enum ActiveTab {
     Settings,
 }
 
-impl ActiveTab {
-    fn label(&self) -> &'static str {
-        match self {
-            ActiveTab::AddAudio => "1. Add Audio",
-            ActiveTab::Transcribe => "2. Transcribe",
-            ActiveTab::Review => "3. Review",
-            ActiveTab::Export => "4. Export",
-            ActiveTab::Models => "Models",
-            ActiveTab::Settings => "Settings",
-        }
-    }
-}
-
 pub struct VerbatimApp {
     tab: ActiveTab,
     add_audio_mode: AddAudioMode,
@@ -312,7 +298,13 @@ impl VerbatimApp {
         }
 
         // Opt-out: on by default. The installer's checkbox applies once; Settings changes it later.
-        if let Some(choice) = crate::update::take_installer_choice() {
+        // A test copy with its own data folder leaves the installed app's choice for it to take.
+        let installer_choice = if crate::models::data_dir_override().is_some() {
+            None
+        } else {
+            crate::update::take_installer_choice()
+        };
+        if let Some(choice) = installer_choice {
             settings.check_for_updates = choice;
             let _ = storage.save_settings(&settings);
         }
@@ -1275,15 +1267,22 @@ impl eframe::App for VerbatimApp {
                                     MUTED
                                 }),
                             );
+                            // Before the preview text, which truncates into all remaining width.
+                            if self.player.is_playing() {
+                                ui.add(
+                                    egui::ProgressBar::new(self.player.progress())
+                                        .desired_width(120.0)
+                                        .desired_height(2.0)
+                                        .fill(theme::PURPLE),
+                                );
+                                ui.ctx().request_repaint();
+                            }
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&meta.text_preview).size(12.5).color(INK),
                                 )
                                 .truncate(),
                             );
-                            if self.player.is_playing() {
-                                ui.ctx().request_repaint();
-                            }
                         } else {
                             ui.label(muted("Press Space to play selected line or ▶ beside a voice"));
                         }
@@ -1405,8 +1404,6 @@ impl eframe::App for VerbatimApp {
                     match show_queue_view(ui, &self.jobs) {
                         QueueAction::None => {}
                         QueueAction::OpenNewRecording => self.open_file_picker_for_new_recording(),
-                        QueueAction::OpenUrlImport => self.url_dialog.open = true,
-                        QueueAction::OpenProjectFile => self.open_project_file_dialog(),
                         QueueAction::OpenPath(p) => self.open_project_path(p),
                         QueueAction::CancelJob(id) => {
                             let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id.clone()));
@@ -1446,9 +1443,6 @@ impl eframe::App for VerbatimApp {
                             self.voice_count_dialog.count = if per_track { 0 } else { project.expected_speakers };
                         }
                         self.voice_count_dialog.open = true;
-                    }
-                    WorkbenchAction::OpenExport => {
-                        self.tab = ActiveTab::Export;
                     }
                     WorkbenchAction::CloseProject => {
                         if self.close_project() {
@@ -1544,7 +1538,7 @@ impl eframe::App for VerbatimApp {
             painter.rect_stroke(
                 screen.shrink(28.0),
                 18.0,
-                Stroke::new(2.0, PURPLE),
+                Stroke::new(2.0_f32, PURPLE),
                 egui::StrokeKind::Inside,
             );
             painter.text(

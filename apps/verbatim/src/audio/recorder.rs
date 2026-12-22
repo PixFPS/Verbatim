@@ -244,10 +244,6 @@ impl LiveRecorder {
         self.samples_16k.lock().len().max(self.clock.lock().frames()) as f64 / TARGET_SAMPLE_RATE as f64
     }
 
-    pub fn current_level(&self) -> f32 {
-        (f32::from_bits(self.current_rms.load(Ordering::Relaxed)) * 3.5).clamp(0.0, 1.0)
-    }
-
     // Copy only the preview window, including any silence after the last packet.
     pub fn preview_since(&self, previous: usize) -> Option<(usize, Vec<f32>)> {
         let samples = self.samples_16k.lock();

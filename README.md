@@ -115,6 +115,13 @@ cargo test --release --locked --workspace
 cargo build --release --locked -p verbatim
 ```
 
+To compare two builds side by side, start each with its own data folder. Verbatim then keeps separate settings, queue, projects, models and logs, runs beside an installed copy and names the folder in its window title:
+
+```powershell
+$env:VERBATIM_DATA_DIR = "$PWD\test-data"
+.\target\release\verbatim.exe
+```
+
 For a distributable build, use a clean Git checkout and Inno Setup 6. The [packaging script](apps/verbatim/installer/release.ps1) checks the source file list and [installer inputs](apps/verbatim/installer/Verbatim.iss), remaps local paths, runs the build and tests, then writes the executables and checksums to `apps/verbatim/dist`. It rejects Whisper CMake builds that tune CPU instructions to the build host. Vulkan remains enabled.
 
 ```powershell

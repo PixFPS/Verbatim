@@ -13,8 +13,6 @@ use std::path::PathBuf;
 pub enum QueueAction {
     None,
     OpenNewRecording,
-    OpenUrlImport,
-    OpenProjectFile,
     OpenPath(PathBuf),
     CancelJob(String),
     RetryJob(String),
@@ -59,7 +57,7 @@ pub fn show_queue_view(
     let table_h = (ui.available_height() - 8.0).max(200.0);
     egui::Frame::new()
         .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(12))
         .show(ui, |ui| {
             TableBuilder::new(ui)

@@ -54,7 +54,7 @@ pub fn set_native_window_icons(frame: &eframe::Frame) {
         for (kind, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
             let icon = LoadImageW(
                 module,
-                1 as *const u16, // MAKEINTRESOURCEW(1)
+                std::ptr::without_provenance::<u16>(1), // MAKEINTRESOURCEW(1)
                 IMAGE_ICON,
                 GetSystemMetricsForDpi(cx, dpi),
                 GetSystemMetricsForDpi(cy, dpi),
@@ -71,6 +71,42 @@ pub fn set_native_window_icons(frame: &eframe::Frame) {
 pub fn set_native_window_icons(_frame: &eframe::Frame) {}
 
 const WINDOW_TITLE: &str = "Verbatim · Audio Transcription & Speaker Workbench";
+
+/// A copy started with its own data folder says so in its title, and only finds
+/// (and hands files to) another copy using that same folder.
+fn window_title() -> String {
+    match models::data_dir_override() {
+        Some(dir) => format!("{WINDOW_TITLE} · Test copy ({})", dir.display()),
+        None => WINDOW_TITLE.to_string(),
+    }
+}
+
+fn single_instance_name() -> String {
+    instance_name_for(models::data_dir_override().as_deref())
+}
+
+fn instance_name_for(data_dir: Option<&std::path::Path>) -> String {
+    match data_dir {
+        // FNV-1a: stable across builds, so two builds sharing one folder still exclude each other.
+        Some(dir) => {
+            let key = dir.to_string_lossy().to_lowercase();
+            let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+            format!("Local\\Verbatim.SingleInstance.{hash:016x}")
+        }
+        None => "Local\\Verbatim.SingleInstance".to_string(),
+    }
+}
+
+#[test]
+fn a_test_copy_locks_only_its_own_data_folder() {
+    use std::path::Path;
+    let everyday = instance_name_for(None);
+    let a = instance_name_for(Some(Path::new(r"C:\Verbatim-Test\baseline\data")));
+    let b = instance_name_for(Some(Path::new(r"C:\Verbatim-Test\candidate\data")));
+    assert_eq!(everyday, "Local\\Verbatim.SingleInstance");
+    assert!(a != everyday && b != everyday && a != b);
+    assert_eq!(a, instance_name_for(Some(Path::new(r"c:\verbatim-test\BASELINE\data"))));
+}
 
 /// Files given on the command line, as Explorer passes them for "Open with" and
 /// double-clicked `.verbatim.json` projects. Options start with `--`.
@@ -178,7 +214,7 @@ fn claim_single_instance(name: &str, wait_ms: u32) -> bool {
 #[cfg(windows)]
 fn focus_running_instance() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
-    let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = window_title().encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
         if !hwnd.is_null() {
@@ -257,7 +293,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     #[cfg(windows)]
-    if !claim_single_instance("Local\\Verbatim.SingleInstance", 2000) {
+    if !claim_single_instance(&single_instance_name(), 2000) {
         let paths = launch_paths(std::env::args().skip(1));
         if !paths.is_empty() {
             write_open_request(&paths);
@@ -294,7 +330,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(window_icon())
-            .with_title(WINDOW_TITLE)
+            .with_title(window_title())
             .with_inner_size([1380.0, 840.0])
             .with_min_inner_size([960.0, 620.0])
             .with_drag_and_drop(true),

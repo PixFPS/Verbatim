@@ -60,8 +60,9 @@ fn first_setup_installs_both_packs_before_whisper() {
         queue.iter().map(|m| m.id).collect::<Vec<_>>(),
         [DIARIZATION_ID, SILERO_ID, RECOMMENDED_ASR_ID]
     );
-    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 608);
-    assert_eq!(queue[0].files.len(), 2);
+    // Diarization pack (Nemotron 3 + Pyannote + WeSpeaker) 430 + Silero 2 + Parakeet TDT 1410.
+    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 1842);
+    assert_eq!(queue[0].files.len(), 5); // 3 Nemotron 3 files, Pyannote, WeSpeaker
 }
 
 #[test]
@@ -71,7 +72,7 @@ fn ffmpeg_is_optional_and_never_downloaded_twice() {
     assert_eq!(queue.len(), 4);
     assert_eq!(queue[2].id, FFMPEG_ID);
     assert_eq!(queue[3].id, RECOMMENDED_ASR_ID);
-    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 722);
+    assert_eq!(queue.iter().map(|m| m.size_mb).sum::<u64>(), 1842 + 114);
     let queue = setup_downloads(RECOMMENDED_ASR_ID, true, |m| m.id == FFMPEG_ID);
     assert!(!queue.iter().any(|m| m.id == FFMPEG_ID));
 }

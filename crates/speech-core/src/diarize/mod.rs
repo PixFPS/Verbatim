@@ -141,7 +141,7 @@ where
             let start = i * window_shift;
             chunks_data.push(audio_16k[start..start + window_size].to_vec());
         }
-        has_last_chunk = (audio_16k.len() - window_size) % window_shift > 0;
+        has_last_chunk = !(audio_16k.len() - window_size).is_multiple_of(window_shift);
         if has_last_chunk {
             let start = num_full * window_shift;
             let mut last = vec![0.0f32; window_size];
@@ -819,7 +819,7 @@ fn agglomerative_cosine_clustering(
         .collect();
 
     // Sort clusters by size descending so Speaker 01 is the most frequent voice
-    clusters.sort_by(|a, b| b.members.len().cmp(&a.members.len()));
+    clusters.sort_by_key(|c| std::cmp::Reverse(c.members.len()));
 
     // Auto mode can leave isolated snippets beyond the distance threshold.
     // On short clips with no supported voice, retain the original partition.

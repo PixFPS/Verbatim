@@ -51,9 +51,6 @@ pub const MODAL_BORDER: Color32 = Color32::from_rgb(0x39, 0x3a, 0x46);
 pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4b, 0x4d, 0x5f);
 pub const WAVEFORM_IDLE: Color32 = Color32::from_rgb(0x3a, 0x3b, 0x4c);
 
-pub const FOCUSED_MAX_W: f32 = 1180.0;
-pub const WORKSPACE_MAX_W: f32 = 1680.0;
-pub const CONTROL_H: f32 = 34.0;
 pub const COMPACT_H: f32 = 28.0;
 pub const SECTION_GAP: f32 = 16.0;
 
@@ -181,44 +178,44 @@ pub fn install_fonts_and_theme(ctx: &Context) {
     visuals.error_fg_color = RED;
 
     visuals.window_corner_radius = CornerRadius::same(16);
-    visuals.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x39, 0x3a, 0x46));
+    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x3a, 0x46));
     visuals.menu_corner_radius = CornerRadius::same(10);
 
     visuals.selection.bg_fill = Color32::from_rgb(0x4b, 0x2e, 0x83);
-    visuals.selection.stroke = Stroke::new(1.0, PURPLE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, PURPLE);
 
     let r = CornerRadius::same(CONTROL_RADIUS);
 
     visuals.widgets.noninteractive.bg_fill = PANEL;
     visuals.widgets.noninteractive.weak_bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, INK);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.noninteractive.corner_radius = r;
 
     visuals.widgets.inactive.bg_fill = CONTROL;
     visuals.widgets.inactive.weak_bg_fill = CONTROL;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, CONTROL_BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, INK);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, CONTROL_BORDER);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.inactive.corner_radius = r;
 
     visuals.widgets.hovered.bg_fill = HOVER;
     visuals.widgets.hovered.weak_bg_fill = HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, PURPLE);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, INK);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.hovered.corner_radius = r;
     visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = Color32::from_rgb(0x2d, 0x2b, 0x3d);
     visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x2d, 0x2b, 0x3d);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, PURPLE);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, INK);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, PURPLE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.active.corner_radius = r;
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = HOVER;
     visuals.widgets.open.weak_bg_fill = HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, PURPLE);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, INK);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.open.corner_radius = r;
 
     style.visuals = visuals;
@@ -256,15 +253,9 @@ pub fn install_fonts_and_theme(ctx: &Context) {
 pub fn panel_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(PANEL_RADIUS))
         .inner_margin(Margin::same(16))
-}
-
-pub fn brand_text(text: &str) -> RichText {
-    RichText::new(text)
-        .font(FontId::new(25.0, FontFamily::Name(BRAND_FONT.into())))
-        .color(INK)
 }
 
 pub fn page_title(text: &str) -> RichText {
@@ -377,7 +368,7 @@ pub fn primary_button(text: &str) -> egui::Button<'_> {
             .color(Color32::WHITE),
     )
     .fill(PRIMARY_BG)
-    .stroke(Stroke::new(1.0, PRIMARY_BORDER))
+    .stroke(Stroke::new(1.0_f32, PRIMARY_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 34.0))
 }
@@ -389,7 +380,7 @@ pub fn secondary_button(text: &str) -> egui::Button<'_> {
             .color(INK),
     )
     .fill(CONTROL)
-    .stroke(Stroke::new(1.0, CONTROL_BORDER))
+    .stroke(Stroke::new(1.0_f32, CONTROL_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 34.0))
 }
@@ -401,7 +392,7 @@ pub fn sample_button(text: &str) -> egui::Button<'_> {
             .color(GREEN),
     )
     .fill(SAMPLE_BG)
-    .stroke(Stroke::new(1.0, SAMPLE_BORDER))
+    .stroke(Stroke::new(1.0_f32, SAMPLE_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 32.0))
 }
@@ -413,7 +404,7 @@ pub fn danger_button(text: &str) -> egui::Button<'_> {
             .color(RED),
     )
     .fill(RED_BG)
-    .stroke(Stroke::new(1.0, DANGER_BORDER))
+    .stroke(Stroke::new(1.0_f32, DANGER_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 34.0))
 }

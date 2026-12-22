@@ -1,11 +1,10 @@
 use crate::project::Project;
 use crate::theme::{
-    speaker_color, BORDER, CONTROL, GREEN, INK, INK_3, INK_4, KBD_BG, KBD_BORDER, MUTED,
-    PRIMARY_BG, PRIMARY_BORDER, PURPLE, SURFACE_SUNKEN,
+    speaker_color, BORDER, CONTROL, INK_3, KBD_BG, KBD_BORDER, MUTED, PURPLE, SURFACE_SUNKEN,
 };
 use egui::{
-    pos2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, RichText, Sense,
-    Shape, Stroke, Ui, Vec2,
+    pos2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
+    Vec2,
 };
 
 /// Geometric Verbatim brand mark: 26x26 rounded purple emblem with 4 crisp audio-wave bars.
@@ -71,17 +70,6 @@ pub fn paint_stop(p: &Painter, center: Pos2, size: f32, color: Color32) {
     let s = size * 0.44;
     let r = Rect::from_center_size(center, Vec2::splat(s * 2.0));
     p.rect_filled(r, 1.8, color);
-}
-
-/// Crisp vector chevron right.
-pub fn paint_chevron_right(p: &Painter, center: Pos2, size: f32, color: Color32) {
-    let s = size * 0.4;
-    let pts = vec![
-        pos2(center.x - s * 0.45, center.y - s),
-        pos2(center.x + s * 0.55, center.y),
-        pos2(center.x - s * 0.45, center.y + s),
-    ];
-    p.add(Shape::line(pts, Stroke::new(1.5_f32, color)));
 }
 
 /// Crisp vector close `×` icon (two diagonal strokes).
@@ -334,72 +322,4 @@ pub fn speaker_timeline(ui: &mut Ui, project: &Project, active_time: Option<f64>
         }
     }
     None
-}
-
-/// Custom vector step pill button with fixed width so the header NEVER shifts when checkmarks appear.
-pub fn step_button(
-    ui: &mut Ui,
-    num: &str,
-    label: &str,
-    active: bool,
-    completed: bool,
-    enabled: bool,
-    width: f32,
-) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
-    let p = ui.painter();
-    let hovered = enabled && resp.hovered();
-
-    let (fill, stroke) = if active {
-        (CONTROL, Stroke::new(1.0_f32, crate::theme::ACTIVE_STROKE))
-    } else if hovered {
-        (crate::theme::HOVER, Stroke::NONE)
-    } else {
-        (Color32::TRANSPARENT, Stroke::NONE)
-    };
-    p.rect(rect, 7.0, fill, stroke, egui::StrokeKind::Inside);
-
-    // Leading circle: green check when completed, purple filled when active, subtle ring otherwise
-    let badge_center = pos2(rect.left() + 16.0, rect.center().y);
-    if completed && !active {
-        p.circle_filled(badge_center, 7.5, crate::theme::GREEN_BG);
-        paint_check(p, badge_center, 8.0, GREEN);
-    } else if active {
-        p.circle_filled(badge_center, 7.5, PRIMARY_BG);
-        p.text(
-            badge_center,
-            Align2::CENTER_CENTER,
-            num,
-            FontId::monospace(10.5),
-            Color32::WHITE,
-        );
-    } else {
-        let ring_col = if enabled { INK_3 } else { INK_4 };
-        p.circle_stroke(badge_center, 7.0, Stroke::new(1.0_f32, ring_col));
-        p.text(
-            badge_center,
-            Align2::CENTER_CENTER,
-            num,
-            FontId::monospace(10.5),
-            ring_col,
-        );
-    }
-
-    let text_col = if active {
-        INK
-    } else if enabled {
-        MUTED
-    } else {
-        INK_4
-    };
-    p.text(
-        pos2(rect.left() + 30.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(13.0, egui::FontFamily::Name(crate::theme::SEMIBOLD_FONT.into())),
-        text_col,
-    );
-
-    let _ = PRIMARY_BORDER;
-    resp
 }

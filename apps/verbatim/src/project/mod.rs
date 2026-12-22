@@ -118,7 +118,7 @@ impl Project {
         // Notepad and Excel may save UTF-8 with a byte order mark, which JSON parsers reject.
         let content = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
         if !content.trim_start().starts_with('[') {
-            return Self::parse_project(path, &content);
+            return Self::parse_project(path, content);
         }
         #[derive(Deserialize)]
         struct ExportRow {
@@ -129,7 +129,7 @@ impl Project {
             check: bool,
             source: String,
         }
-        let rows: Vec<ExportRow> = serde_json::from_str(&content)
+        let rows: Vec<ExportRow> = serde_json::from_str(content)
             .context("Expected a Verbatim transcript export")?;
         anyhow::ensure!(!rows.is_empty(), "This transcript is empty");
         let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();

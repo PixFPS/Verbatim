@@ -581,8 +581,7 @@ fn execute_transcription_job(
         ];
         for (enabled, fmt) in formats {
             if enabled {
-                let mut opts = ExportOptions::default();
-                opts.format = fmt;
+                let opts = ExportOptions { format: fmt, ..Default::default() };
                 let dest = out_dir.join(format!("{stem}.{}", fmt.extension()));
                 if let Err(error) = export_new(&project, &dest, &opts) {
                     export_errors.push(format!("{}: {error}", dest.display()));

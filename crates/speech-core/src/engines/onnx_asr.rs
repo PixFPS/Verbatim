@@ -5,7 +5,7 @@ use crate::engines::{AsrSegment, TranscriptionConfig, TranscriptionOutput};
 use crate::models::create_ort_session;
 use crate::features::build_mel_filterbank;
 use crate::types::WordTiming;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use ndarray::{Array1, Array2, Array3, ArrayD, IxDyn};
 use crate::compute::Session;
 use ort::value::TensorRef;
@@ -188,25 +188,6 @@ fn argmax_last_logit(val: &ort::value::Value) -> Result<i64> {
         }
     }
     Ok(best_i as i64)
-}
-
-fn load_hf_tokenizer_vocab(path: &Path) -> Result<HashMap<i64, String>> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read tokenizer {}", path.display()))?;
-    let val: serde_json::Value = serde_json::from_str(&raw)?;
-    let mut map = HashMap::new();
-    if let Some(obj) = val
-        .get("model")
-        .and_then(|m| m.get("vocab"))
-        .and_then(|v| v.as_object())
-    {
-        for (tok, id) in obj {
-            if let Some(i) = id.as_i64() {
-                map.insert(i, tok.clone());
-            }
-        }
-    }
-    Ok(map)
 }
 
 fn decode_sentencepiece_tokens(ids: &[i64], vocab: &HashMap<i64, String>) -> String {

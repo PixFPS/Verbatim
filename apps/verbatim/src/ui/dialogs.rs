@@ -125,8 +125,6 @@ impl NewTranscriptionDialog {
         } else {
             format!("{} files queued for batch transcription", self.files.len())
         };
-        let problem = self.problem();
-
         let shell_closed = components::modal_shell(
             ctx,
             "New Transcription",
@@ -366,16 +364,11 @@ impl NewTranscriptionDialog {
     }
 }
 
+#[derive(Default)]
 pub struct VoiceCountDialog {
     pub per_track: bool,
     pub open: bool,
     pub count: usize,
-}
-
-impl Default for VoiceCountDialog {
-    fn default() -> Self {
-        Self { open: false, count: 0, per_track: false }
-    }
 }
 
 impl VoiceCountDialog {
@@ -436,20 +429,11 @@ impl VoiceCountDialog {
     }
 }
 
+#[derive(Default)]
 pub struct UrlImportDialog {
     pub open: bool,
     pub url: String,
     pub error: Option<String>,
-}
-
-impl Default for UrlImportDialog {
-    fn default() -> Self {
-        Self {
-            open: false,
-            url: String::new(),
-            error: None,
-        }
-    }
 }
 
 impl UrlImportDialog {

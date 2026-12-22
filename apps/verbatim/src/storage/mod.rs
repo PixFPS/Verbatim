@@ -25,16 +25,6 @@ impl JobStatus {
             JobStatus::Canceled => "Canceled",
         }
     }
-
-    pub fn from_str(s: &str) -> Self {
-        match s {
-            "Running" => JobStatus::Running,
-            "Completed" => JobStatus::Completed,
-            "Failed" => JobStatus::Failed,
-            "Canceled" => JobStatus::Canceled,
-            _ => JobStatus::Queued,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

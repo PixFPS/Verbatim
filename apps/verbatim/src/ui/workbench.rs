@@ -2,7 +2,7 @@ use crate::audio::player::AudioPlayer;
 use crate::project::{format_timestamp, EditAction, Project};
 use crate::theme::{
     self, muted, panel_frame, primary_button, sample_button, secondary_button, section_title,
-    semibold, speaker_color, status_badge, ACCENT_TINT_BG, BORDER, CONTROL, GREEN, INK, MUTED,
+    semibold, speaker_color, status_badge, BORDER, CONTROL, GREEN, INK, MUTED,
     PANEL, PURPLE, ROW_SELECTED, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
 };
 use crate::ui::components;
@@ -76,7 +76,6 @@ pub enum WorkbenchAction {
     OpenNewRecording,
     OpenProjectDialog,
     OpenVoiceCount,
-    OpenExport,
     CloseProject,
     DeleteProject,
     StatusMessage(String),
@@ -253,9 +252,7 @@ impl WorkbenchState {
         if ids.is_empty() {
             return Some("Select one or more transcript lines first.".to_string());
         }
-        let Some(proj) = self.project.as_mut() else {
-            return None;
-        };
+        let proj = self.project.as_mut()?;
         let mut prev = Vec::new();
         for &k in ids {
             if let Some(row) = proj.rows.get_mut(k) {
@@ -290,9 +287,7 @@ impl WorkbenchState {
         if self.selected_rows.len() < 2 {
             return Some("Select 2 or more lines to merge.".to_string());
         }
-        let Some(proj) = self.project.as_mut() else {
-            return None;
-        };
+        let proj = self.project.as_mut()?;
         let ids: Vec<usize> = self
             .selected_rows
             .iter()
@@ -502,9 +497,7 @@ impl WorkbenchState {
         let replacement = self.replace_with.clone();
         // Only touch lines the current voice and review filters show.
         let visible = self.filtered_indices();
-        let Some(proj) = self.project.as_mut() else {
-            return None;
-        };
+        let proj = self.project.as_mut()?;
         let mut changed = Vec::new();
         for idx in visible {
             let row = &mut proj.rows[idx];
@@ -1075,7 +1068,7 @@ impl WorkbenchState {
             )
             .fill(if self.only_needs_review { YELLOW_BG } else { CONTROL })
             .stroke(Stroke::new(
-                1.0,
+                1.0_f32,
                 if self.only_needs_review {
                     YELLOW
                 } else {

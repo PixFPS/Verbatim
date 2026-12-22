@@ -5,8 +5,8 @@ use crate::models::{
 };
 use crate::storage::AppSettings;
 use crate::theme::{
-    action_button, danger_button, muted, panel_frame, secondary_button, section_title, semibold,
-    status_badge, ACCENT_TINT_BG, BORDER, CONTROL, CYAN, CYAN_BG, GREEN, GREEN_BG, INK, MUTED,
+    action_button, danger_button, muted, secondary_button, semibold,
+    status_badge, ACCENT_TINT_BG, BORDER, CYAN, CYAN_BG, GREEN, GREEN_BG, INK, MUTED,
     PURPLE, SURFACE_SUNKEN, WARN_BORDER, YELLOW, YELLOW_BG,
 };
 use egui::{Align, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
