@@ -28,13 +28,24 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new(speed: f32) -> Self {
-        let (stream, handle) = match OutputStream::try_default() {
-            Ok((s, h)) => (Some(s), Some(h)),
+        match OutputStream::try_default() {
+            Ok(output) => Self::with_output(Some(output), speed),
             Err(e) => {
                 tracing::warn!("Audio output device unavailable: {e}");
-                (None, None)
+                Self::with_output(None, speed)
             }
-        };
+        }
+    }
+
+    /// For tests: opens no device. cpal ties its device list to the first thread that asks
+    /// for one, and test threads end while others still use it.
+    #[cfg(test)]
+    pub fn silent() -> Self {
+        Self::with_output(None, 1.0)
+    }
+
+    fn with_output(output: Option<(OutputStream, OutputStreamHandle)>, speed: f32) -> Self {
+        let (stream, handle) = output.unzip();
         Self {
             _stream: stream,
             stream_handle: handle,

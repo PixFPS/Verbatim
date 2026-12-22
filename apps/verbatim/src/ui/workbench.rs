@@ -1684,7 +1684,7 @@ fn unchanged_legacy_project_does_not_replace_external_changes() -> anyhow::Resul
     let original = r#"{"title":"Test","expected":1,"names":["A"],"rows":[],"extra":42}"#;
     std::fs::write(&path, original)?;
     let mut workbench = WorkbenchState::default();
-    workbench.load_project(Project::load(&path)?, &mut AudioPlayer::new(1.0));
+    workbench.load_project(Project::load(&path)?, &mut AudioPlayer::silent());
     assert!(workbench.save_project());
     assert_eq!(std::fs::read_to_string(&path)?, original);
     assert!(!path.with_extension("previous").exists());
@@ -1809,7 +1809,7 @@ mod tests {
     fn headless() -> (egui::Context, AudioPlayer) {
         let ctx = egui::Context::default();
         crate::theme::install_fonts_and_theme(&ctx);
-        (ctx, AudioPlayer::new(1.0))
+        (ctx, AudioPlayer::silent())
     }
 
     /// Reassign, Mark Reviewed and Merge act on the selection, so it must match what is shown.
