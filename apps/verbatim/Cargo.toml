@@ -1,6 +1,6 @@
 [package]
 name = "verbatim"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2021"
 license = "0BSD"
 description = "A Windows desktop app for audio transcription, speaker labeling and subtitle export"
