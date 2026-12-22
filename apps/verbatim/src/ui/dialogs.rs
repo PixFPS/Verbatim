@@ -84,7 +84,7 @@ impl NewTranscriptionDialog {
                 let reason = if self.ffmpeg_available {
                     "No audio tracks detected. Check the source file."
                 } else {
-                    "No readable audio found. Try installing FFmpeg in Models → Video Support."
+                    "No readable audio found. Try installing FFmpeg in Models → Add-ons."
                 };
                 return Some(format!("{prefix}{reason}"));
             }
@@ -92,7 +92,7 @@ impl NewTranscriptionDialog {
                 return Some(format!("{prefix}Select at least one audio track."));
             }
             if file.needs_ffmpeg() {
-                return Some(format!("{prefix}A selected track requires FFmpeg. Download it in Models → Video Support."));
+                return Some(format!("{prefix}A selected track requires FFmpeg. Download it in Models → Add-ons."));
             }
         }
         if self.diarize && self.separation == crate::compute::Separation::Detailed {
@@ -100,7 +100,7 @@ impl NewTranscriptionDialog {
                 return Some("Detailed separation requires local transcription. Choose Fast or a local model.".into());
             }
             if !crate::models::resolve_separator().is_file() {
-                return Some("Download Detailed voice separation in Models → Speaker Identification.".into());
+                return Some("Download Voice Separation in Models → Add-ons.".into());
             }
         }
         if !model_ready(self.backend, &self.model_id) {
@@ -497,5 +497,55 @@ impl UrlImportDialog {
             self.error = None;
         }
         out_url
+    }
+}
+
+pub enum NvidiaPackChoice {
+    Install,
+    Decline,
+}
+
+/// Asks once whether to install the NVIDIA GPU pack after a supported GPU is found.
+/// Closing it with × or Esc leaves the question for the next start.
+#[derive(Default)]
+pub struct NvidiaPackDialog {
+    pub gpu: Option<crate::models::gpu_pack::NvidiaGpu>,
+}
+
+impl NvidiaPackDialog {
+    pub fn show(&mut self, ctx: &Context) -> Option<NvidiaPackChoice> {
+        let gpu = self.gpu.as_ref()?;
+        use crate::models::gpu_pack::{DOWNLOAD_MB, INSTALLED_MB, NVIDIA_LICENSE_URL};
+        let mut choice = None;
+        let closed = components::modal_shell(
+            ctx,
+            "NVIDIA GPU Pack",
+            "Use your NVIDIA GPU?",
+            Some(gpu.name.as_str()),
+            480.0,
+            |ui| {
+                ui.label(
+                    "The NVIDIA GPU Pack runs Parakeet and speaker detection on CUDA. That is faster and more dependable than the DirectML path Verbatim uses without it.",
+                );
+                ui.add_space(10.0);
+                ui.label(muted(format!(
+                    "Downloads about {DOWNLOAD_MB} MB ({:.1} GB on disk). cuBLAS and cuDNN come straight from NVIDIA under NVIDIA's license. You can add or remove the pack any time in Models.",
+                    INSTALLED_MB as f64 / 1000.0
+                )));
+                ui.hyperlink_to(RichText::new("NVIDIA license").size(12.5), NVIDIA_LICENSE_URL);
+                components::modal_footer(ui, |ui| {
+                    if ui.add(primary_button("Install NVIDIA Pack").min_size(Vec2::new(160.0, 36.0))).clicked() {
+                        choice = Some(NvidiaPackChoice::Install);
+                    }
+                    if ui.add(secondary_button("No Thanks").min_size(Vec2::new(100.0, 36.0))).clicked() {
+                        choice = Some(NvidiaPackChoice::Decline);
+                    }
+                });
+            },
+        );
+        if closed || choice.is_some() {
+            self.gpu = None;
+        }
+        choice
     }
 }

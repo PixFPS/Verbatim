@@ -258,7 +258,82 @@ fn window_icon_decodes() {
 fn main() -> eframe::Result<()> {
     // Exercise the shipping executable without opening the UI or touching user data.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--smoke-whisper") {
+    let first = args.next();
+    if first.as_ref().is_some_and(|arg| arg == "--smoke-onnx") {
+        // `--smoke-onnx <wav> [--require-cuda | --install-midway]`: transcribes with Parakeet
+        // from this copy's model folder and prints which execution provider every ONNX model
+        // ran on. `--install-midway` transcribes, installs the GPU pack, then requires CUDA.
+        let result = (|| -> anyhow::Result<()> {
+            let audio = args.next().ok_or_else(|| anyhow::anyhow!("Missing smoke test WAV path"))?;
+            let mode = args.next();
+            let install_midway = mode.as_ref().is_some_and(|a| a == "--install-midway");
+            let require_cuda = install_midway || mode.is_some_and(|a| a == "--require-cuda");
+            tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
+            speech_core::models::set_models_dir(models::app_data_dir().join("models"));
+            speech_core::models::gpu_pack::activate()?;
+            let cfg = engines::TranscriptionConfig {
+                backend: models::AsrBackend::ParakeetOnnx,
+                model_id: models::RECOMMENDED_ASR_ID.into(),
+                language: "en".into(),
+                translate: false,
+                initial_prompt: String::new(),
+                use_vad: true,
+                use_gpu: true,
+                cpu_threads: compute::default_threads(),
+                word_timestamps: true,
+                api_profile: None,
+            };
+            let audio = speech_core::audio::decode_wav_to_16k_mono(std::path::Path::new(&audio))?;
+            if install_midway {
+                engines::transcribe_audio(&audio, &cfg, Default::default(), |_, _| {})?;
+                eprintln!("before the pack: {:?}", compute::backends_used());
+                speech_core::models::gpu_pack::install(Default::default(), |_| {})?;
+            }
+            let started = std::time::Instant::now();
+            let output = engines::transcribe_audio(&audio, &cfg, Default::default(), |_, _| {})?;
+            let text: Vec<_> = output.segments.iter().map(|s| s.text.trim()).collect();
+            eprintln!("elapsed: {:.2}s for {:.1}s of audio", started.elapsed().as_secs_f64(), audio.len() as f64 / 16_000.0);
+            eprintln!("text: {}", text.join(" "));
+            // The last entry for a file is the one in use.
+            let used: std::collections::BTreeMap<_, _> = compute::backends_used().into_iter().collect();
+            for (file, backend) in &used {
+                eprintln!("backend: {file} = {backend}");
+            }
+            anyhow::ensure!(!output.segments.is_empty(), "Parakeet produced no speech");
+            if require_cuda {
+                // Silero VAD runs on the CPU by design; every GPU model must be on CUDA.
+                anyhow::ensure!(
+                    used.values().any(|b| *b == "CUDA") && !used.values().any(|b| *b == "DirectML"),
+                    "Not every GPU model ran on CUDA"
+                );
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if first.as_ref().is_some_and(|arg| arg == "--install-gpu-pack") {
+        // Installs the NVIDIA GPU pack into this copy's model folder, without the UI.
+        speech_core::models::set_models_dir(models::app_data_dir().join("models"));
+        let (mut last_mb, mut last_file) = (0, 0);
+        let result = speech_core::models::gpu_pack::install(Default::default(), |p| {
+            let mb = p.bytes_done >> 20;
+            if mb >= last_mb + 50 || p.file_index != last_file {
+                (last_mb, last_file) = (mb, p.file_index);
+                eprintln!("file {}/{}  {} / {} MB  {:.1} MB/s", p.file_index, p.file_count, mb, p.bytes_total.unwrap_or(0) >> 20, p.speed_mb_s);
+            }
+        });
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        eprintln!("installed: {}", speech_core::models::gpu_pack::is_installed());
+        return Ok(());
+    }
+    if first.is_some_and(|arg| arg == "--smoke-whisper") {
         let result = (|| -> anyhow::Result<()> {
             let mut cfg = engines::TranscriptionConfig {
                 backend: models::AsrBackend::WhisperCpp,
@@ -304,6 +379,11 @@ fn main() -> eframe::Result<()> {
     // Log panics cleanly to disk instead of dying silently
     // The shared engine loads models from Verbatim's own data folder.
     speech_core::models::set_models_dir(models::app_data_dir().join("models"));
+    speech_core::models::set_install_hint(ui::models_view::install_hint);
+    // Puts the optional NVIDIA GPU pack where ONNX Runtime looks for it.
+    if let Err(e) = speech_core::models::gpu_pack::activate() {
+        eprintln!("NVIDIA GPU pack: {e:#}");
+    }
 
     let log_dir = models::app_data_dir().join("logs");
     let _ = std::fs::create_dir_all(&log_dir);

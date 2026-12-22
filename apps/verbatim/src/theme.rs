@@ -34,8 +34,6 @@ pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x26, 0x21, 0x38);
 
 pub const GREEN: Color32 = Color32::from_rgb(0x57, 0xdf, 0xad);
 pub const GREEN_BG: Color32 = Color32::from_rgb(0x18, 0x35, 0x2f);
-pub const CYAN: Color32 = Color32::from_rgb(0x87, 0xdf, 0xe8);
-pub const CYAN_BG: Color32 = Color32::from_rgb(0x1a, 0x35, 0x3e);
 pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xda, 0x54);
 pub const YELLOW_BG: Color32 = Color32::from_rgb(0x40, 0x36, 0x16);
 pub const WARN_BORDER: Color32 = Color32::from_rgb(0x6e, 0x56, 0x22);

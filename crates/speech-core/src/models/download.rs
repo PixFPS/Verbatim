@@ -101,6 +101,9 @@ pub fn download_model<F>(
 where
     F: FnMut(DownloadProgress),
 {
+    if spec.id == crate::models::NVIDIA_PACK_ID {
+        return crate::models::gpu_pack::install(cancel, on_progress);
+    }
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("speech-core/", env!("CARGO_PKG_VERSION")))
         .https_only(true)

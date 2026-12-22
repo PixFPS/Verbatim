@@ -20,17 +20,26 @@ pub fn engine_summary(settings: &AppSettings) -> (String, String, bool) {
         return (model, hw, false);
     }
     let model = crate::models::find_spec(&settings.default_model_id)
-        .map(|s| s.name.to_string())
-        .unwrap_or_else(|| settings.default_model_id.clone());
+        .map(|s| crate::ui::models_view::display_name(&s).to_string())
+        .unwrap_or_else(|| match settings.default_model_id.as_str() {
+            "" => "No Model Selected".into(),
+            id => id.to_string(),
+        });
     let gpu = match settings.default_backend {
         AsrBackend::WhisperCpp => cfg!(feature = "vulkan").then_some("Whisper.cpp · Vulkan GPU"),
-        _ => Some("ONNX · CUDA / DirectML"),
+        _ if crate::models::gpu_pack::is_active() => Some("ONNX · NVIDIA CUDA"),
+        _ => Some("ONNX · DirectML"),
     }
     .filter(|_| settings.use_gpu);
     match gpu {
         Some(label) => (model, label.to_string(), true),
         None => (model, format!("{} CPU Threads", settings.cpu_threads), false),
     }
+}
+
+/// The name the Models page uses, or the file name of a custom model.
+fn label(model: &LocalModel) -> &str {
+    crate::models::find_spec(&model.id).map_or(model.name.as_str(), |s| crate::ui::models_view::display_name(&s))
 }
 
 /// Never switch from local processing to a remote API as a fallback.
@@ -95,10 +104,10 @@ pub fn show(
         if let Some(current) = installed.iter().find(|m| m.id == *id) {
             ComboBox::from_id_salt("installed_model")
                 .width(width)
-                .selected_text(&current.name)
+                .selected_text(label(current))
                 .show_ui(ui, |ui| {
                     for m in installed.iter().filter(|m| m.backend == *backend) {
-                        ui.selectable_value(id, m.id.clone(), &m.name);
+                        ui.selectable_value(id, m.id.clone(), label(m));
                     }
                 });
         } else {
@@ -131,4 +140,10 @@ fn unavailable_models_never_select_a_remote_service() {
     backend = AsrBackend::OpenAiApi;
     select_installed(&mut backend, &mut id, &installed);
     assert_eq!(backend, AsrBackend::OpenAiApi);
+}
+
+#[test]
+fn a_new_install_has_a_name_in_the_sidebar() {
+    let settings = AppSettings { default_backend: AsrBackend::ParakeetOnnx, default_model_id: String::new(), ..Default::default() };
+    assert_eq!(engine_summary(&settings).0, "No Model Selected");
 }

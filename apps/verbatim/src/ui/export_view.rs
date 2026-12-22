@@ -25,7 +25,7 @@ pub fn show_export_view(
             "No Project Ready to Export",
             "Transcribe a recording or open an existing project first, then return here to export.",
             |ui| {
-                if ui.add(primary_button("Go to Add Audio")).clicked() {
+                if ui.add(primary_button("New Project")).clicked() {
                     action = ExportViewAction::GoToAddAudio;
                 }
             },

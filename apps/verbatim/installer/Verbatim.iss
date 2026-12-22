@@ -1,6 +1,6 @@
 ; Verbatim Windows Installer Script (Inno Setup 6)
 #define MyAppName "Verbatim"
-#define MyAppVersion "0.1.12"
+#define MyAppVersion "0.1.13"
 #define MyAppPublisher "Verbatim"
 #define MyAppExeName "Verbatim.exe"
 
@@ -65,4 +65,39 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: RelaunchAfterUpdate
 function RelaunchAfterUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
+// Verbatim lists the NVIDIA GPU pack files it placed beside itself, one name per line.
+// Remove only those, and put back any file that was there before.
+function RemoveGpuPackFile(Name: String): Boolean;
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\') + Name;
+  Result := not FileExists(Path) or DeleteFile(Path);
+  if Result and FileExists(Path + '.before-gpu-pack') then
+    Result := RenameFile(Path + '.before-gpu-pack', Path);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Marker, Left: String;
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  Marker := ExpandConstant('{app}\onnxruntime_providers.nvidia-gpu-pack');
+  if not LoadStringsFromFile(Marker, Names) then
+    Exit;
+  Left := '';
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if (Names[I] = 'onnxruntime_providers_cuda.dll') or (Names[I] = 'onnxruntime_providers_shared.dll') then
+      if not RemoveGpuPackFile(Names[I]) then
+        Left := Left + Names[I] + #10;
+  // A file still in use stays on the list, so a later install knows it belongs to the pack.
+  if Left = '' then
+    DeleteFile(Marker)
+  else
+    SaveStringToFile(Marker, Left, False);
 end;

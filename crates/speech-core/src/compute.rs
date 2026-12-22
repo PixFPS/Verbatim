@@ -30,6 +30,23 @@ pub struct Session {
     path: PathBuf,
     threads: usize,
     gpu: bool,
+    backend: &'static str,
+}
+
+static BACKENDS_USED: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// Which execution provider each model file opened with in this process, in order.
+/// For diagnostics and smoke tests: the last entry for a file is the one in use.
+pub fn backends_used() -> Vec<(String, &'static str)> {
+    BACKENDS_USED.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+fn record_backend(path: &Path, backend: &'static str) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    tracing::info!("{name} runs on {backend}");
+    if let Ok(mut used) = BACKENDS_USED.lock() {
+        used.push((name, backend));
+    }
 }
 
 #[cfg(windows)]
@@ -77,18 +94,19 @@ impl Session {
             .with_context(|| format!("Loading {}", path.display()))
     }
 
-    fn open(path: &Path, threads: usize, gpu: bool) -> Result<OrtSession> {
+    fn open(path: &Path, threads: usize, gpu: bool) -> Result<(OrtSession, &'static str)> {
         #[cfg(windows)]
         {
             if !gpu {
-                return Self::open_with(path, threads, GpuBackend::Cpu);
+                return Ok((Self::open_with(path, threads, GpuBackend::Cpu)?, "CPU"));
             }
             // Prefer CUDA on NVIDIA GPUs (avoids DirectML's Reshape bugs and is faster),
-            // then fall back to DirectML (AMD/Intel), then CPU.
-            if let Ok(sess) = Self::open_with(path, threads, GpuBackend::Cuda) {
-                return Ok(sess);
+            // then fall back to DirectML (AMD/Intel), then CPU. CUDA needs the NVIDIA GPU pack.
+            match Self::open_with(path, threads, GpuBackend::Cuda) {
+                Ok(sess) => return Ok((sess, "CUDA")),
+                Err(e) => tracing::debug!("CUDA unavailable for {}: {e:#}", path.display()),
             }
-            Self::open_with(path, threads, GpuBackend::DirectMl)
+            Ok((Self::open_with(path, threads, GpuBackend::DirectMl)?, "DirectML"))
         }
         #[cfg(not(windows))]
         {
@@ -98,16 +116,19 @@ impl Session {
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .with_intra_op_spinning(false)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            builder
-                .commit_from_file(path)
-                .with_context(|| format!("Loading {}", path.display()))
+            Ok((
+                builder
+                    .commit_from_file(path)
+                    .with_context(|| format!("Loading {}", path.display()))?,
+                "CPU",
+            ))
         }
     }
 
     pub fn new(path: &Path, threads: usize, gpu: bool) -> Result<Self> {
         let threads = threads.clamp(1, max_threads());
         let mut gpu = gpu && cfg!(windows);
-        let inner = Self::open(path, threads, gpu).or_else(|e| {
+        let (inner, backend) = Self::open(path, threads, gpu).or_else(|e| {
             if !gpu {
                 return Err(e);
             }
@@ -118,11 +139,13 @@ impl Session {
             gpu = false;
             Self::open(path, threads, false)
         })?;
+        record_backend(path, backend);
         Ok(Self {
             inner,
             path: path.into(),
             threads,
             gpu,
+            backend,
         })
     }
 
@@ -149,11 +172,14 @@ impl Session {
         match infer(&mut self.inner) {
             Err(e) if self.gpu => {
                 tracing::warn!(
-                    "DirectML inference failed for {} ({e}). Retrying on CPU.",
+                    "{} inference failed for {} ({e}). Retrying on CPU.",
+                    self.backend,
                     self.path.display()
                 );
-                self.inner = Self::open(&self.path, self.threads, false)?;
+                self.inner = Self::open(&self.path, self.threads, false)?.0;
                 self.gpu = false;
+                self.backend = "CPU";
+                record_backend(&self.path, "CPU");
                 Ok(infer(&mut self.inner)?)
             }
             result => Ok(result?),
@@ -166,6 +192,11 @@ impl Session {
 
     pub fn uses_gpu(&self) -> bool {
         self.gpu
+    }
+
+    /// "CUDA", "DirectML" or "CPU".
+    pub fn backend(&self) -> &'static str {
+        self.backend
     }
 
     /// An integer input in the element type the model declares for it: some
@@ -197,27 +228,8 @@ fn environment() -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    // On Windows, if Ollama's bundled CUDA 13 runtime is installed, add it to PATH so
-    // onnxruntime_providers_cuda.dll finds cublas64_13.dll / cublasLt64_13.dll automatically.
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let cuda13 = PathBuf::from(local).join(r"Programs\Ollama\lib\ollama\cuda_v13");
-        if cuda13.is_dir() {
-            let cuda13_lower = cuda13.to_string_lossy().to_ascii_lowercase();
-            let cur = std::env::var_os("PATH").unwrap_or_default();
-            let mut paths = std::env::split_paths(&cur).collect::<Vec<_>>();
-            if !paths
-                .iter()
-                .any(|p| p.to_string_lossy().to_ascii_lowercase().trim_end_matches('\\') == cuda13_lower)
-            {
-                paths.insert(0, cuda13);
-                if let Ok(joined) = std::env::join_paths(paths) {
-                    // Safety: serialized by INIT_LOCK before ONNX Runtime spawns provider threads.
-                    unsafe { std::env::set_var("PATH", joined) };
-                }
-            }
-        }
-    }
+    // Lets the CUDA provider find cuBLAS and cuDNN from the NVIDIA GPU pack.
+    crate::models::gpu_pack::add_runtime_to_path();
     let env = ort::init()
         .with_name(env!("CARGO_PKG_NAME"))
         .with_telemetry(false)

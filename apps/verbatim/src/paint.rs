@@ -86,6 +86,56 @@ pub fn paint_close_x(p: &Painter, center: Pos2, size: f32, color: Color32) {
     );
 }
 
+/// Vector download arrow over a tray.
+pub fn paint_download(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let s = size * 0.5;
+    let stroke = Stroke::new(1.7_f32, color);
+    let tip = pos2(c.x, c.y + s * 0.38);
+    p.line_segment([pos2(c.x, c.y - s * 0.9), tip], stroke);
+    p.add(Shape::line(vec![pos2(c.x - s * 0.48, c.y - s * 0.1), tip, pos2(c.x + s * 0.48, c.y - s * 0.1)], stroke));
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - s * 0.85, c.y + s * 0.45),
+            pos2(c.x - s * 0.85, c.y + s * 0.9),
+            pos2(c.x + s * 0.85, c.y + s * 0.9),
+            pos2(c.x + s * 0.85, c.y + s * 0.45),
+        ],
+        stroke,
+    ));
+}
+
+/// Vector trash can: lid, handle and a tapered body with two ribs.
+pub fn paint_trash(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let s = size * 0.5;
+    let stroke = Stroke::new(1.5_f32, color);
+    let lid_y = c.y - s * 0.62;
+    p.line_segment([pos2(c.x - s * 0.82, lid_y), pos2(c.x + s * 0.82, lid_y)], stroke);
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - s * 0.3, lid_y),
+            pos2(c.x - s * 0.3, lid_y - s * 0.3),
+            pos2(c.x + s * 0.3, lid_y - s * 0.3),
+            pos2(c.x + s * 0.3, lid_y),
+        ],
+        stroke,
+    ));
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - s * 0.62, lid_y + s * 0.2),
+            pos2(c.x - s * 0.5, c.y + s * 0.9),
+            pos2(c.x + s * 0.5, c.y + s * 0.9),
+            pos2(c.x + s * 0.62, lid_y + s * 0.2),
+        ],
+        stroke,
+    ));
+    for dx in [-0.2, 0.2] {
+        p.line_segment(
+            [pos2(c.x + s * dx, c.y - s * 0.12), pos2(c.x + s * dx, c.y + s * 0.6)],
+            Stroke::new(1.2_f32, color),
+        );
+    }
+}
+
 /// Sidebar nav icons (16x16 crisp minimal vector strokes).
 pub fn paint_nav_plus(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let r = s * 0.44;

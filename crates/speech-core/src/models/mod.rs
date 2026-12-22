@@ -1,4 +1,6 @@
 pub mod download;
+pub mod gpu_pack;
+pub use gpu_pack::NVIDIA_PACK_ID;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,11 +16,13 @@ pub enum ModelCategory {
     Diarization,
     Vad,
     MediaTools,
+    GpuAcceleration,
 }
 
 impl ModelCategory {
     pub fn label(&self) -> &'static str {
         match self {
+            ModelCategory::GpuAcceleration => "GPU Acceleration",
             ModelCategory::WhisperGgml => "Whisper (GGML · GPU/CPU)",
             ModelCategory::OnnxAsr => "ONNX ASR (Moonshine / Parakeet)",
             ModelCategory::Diarization => "Speaker Identification",
@@ -85,9 +89,39 @@ pub const SEPARATION_ID: &str = "sepformer-whamr";
 pub const SILERO_ID: &str = "silero-vad-v5";
 pub const REQUIRED_MODEL_IDS: [&str; 2] = [DIARIZATION_ID, SILERO_ID];
 
+/// What the apps offer to download, best first. Older catalog entries stay usable
+/// (and deletable) where already installed, but are no longer offered: small
+/// Whisper and Moonshine models fall apart on long multi-speaker recordings.
+pub const OFFERED_MODEL_IDS: [&str; 9] = [
+    RECOMMENDED_ASR_ID,
+    "whisper-large-v3-turbo",
+    "whisper-large-v3-turbo-q5",
+    "whisper-large-v3",
+    DIARIZATION_ID,
+    SILERO_ID,
+    SEPARATION_ID,
+    FFMPEG_ID,
+    NVIDIA_PACK_ID,
+];
+
 impl ModelSpec {
     pub fn is_required(&self) -> bool {
         REQUIRED_MODEL_IDS.contains(&self.id)
+    }
+
+    /// Offered for download, as opposed to kept only for existing installs.
+    pub fn is_offered(&self) -> bool {
+        OFFERED_MODEL_IDS.contains(&self.id)
+    }
+}
+
+#[test]
+fn every_offered_model_is_in_the_catalog() {
+    for id in OFFERED_MODEL_IDS {
+        assert!(find_spec(id).is_some(), "{id}");
+    }
+    for id in REQUIRED_MODEL_IDS {
+        assert!(OFFERED_MODEL_IDS.contains(&id), "{id}");
     }
 }
 
@@ -451,6 +485,25 @@ pub fn catalog() -> Vec<ModelSpec> {
             archive_files: &["ffmpeg.exe", "ffprobe.exe", "LICENSE"],
         },
 
+        // --- Optional NVIDIA CUDA runtime for ONNX models (see gpu_pack) ---
+        ModelSpec {
+            id: NVIDIA_PACK_ID,
+            name: "NVIDIA GPU Pack",
+            category: ModelCategory::GpuAcceleration,
+            backend: None,
+            size_mb: gpu_pack::DOWNLOAD_MB,
+            description: "Runs Parakeet, Moonshine and speaker detection on CUDA instead of DirectML. ONNX Runtime's CUDA provider plus NVIDIA cuBLAS 13 and cuDNN 9, fetched from NVIDIA under NVIDIA's license. 1.2 GB on disk.",
+            languages: "Any",
+            speed_hint: "NVIDIA RTX 20 / GTX 16 or newer",
+            files: &[ModelFileSpec {
+                relative_path: "gpu/nvidia/onnxruntime_providers_cuda.dll",
+                url: "https://github.com/PixFPS/Verbatim/releases",
+            }],
+            archive_extract_dir: None,
+            archive_sha256: None,
+            archive_files: &[],
+        },
+
         // --- Silero VAD v5 ---
         ModelSpec {
             id: SILERO_ID,
@@ -480,6 +533,9 @@ pub fn find_spec(id: &str) -> Option<ModelSpec> {
 pub fn is_model_installed(spec: &ModelSpec) -> bool {
     if spec.id == FFMPEG_ID {
         return managed_ffmpeg().is_some();
+    }
+    if spec.id == NVIDIA_PACK_ID {
+        return gpu_pack::is_installed();
     }
     let root = models_dir();
     spec.files
@@ -541,6 +597,9 @@ pub fn resolve_silero_vad() -> Option<PathBuf> {
 pub fn delete_model(spec: &ModelSpec) -> anyhow::Result<()> {
     if spec.is_required() {
         anyhow::bail!("{} is required and cannot be removed.", spec.name);
+    }
+    if spec.id == NVIDIA_PACK_ID {
+        return gpu_pack::remove();
     }
     let root = models_dir();
     let mut failed = None;

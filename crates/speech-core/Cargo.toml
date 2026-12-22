@@ -28,3 +28,4 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 ort = { workspace = true, features = ["cuda", "directml"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

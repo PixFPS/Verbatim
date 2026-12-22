@@ -37,7 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Review and stage source edits before packaging
 $allowed = '^(' + (@(
     '\.cargo/(config\.toml|whisper-vulkan\.cmake)'
     '\.gitattributes|\.gitignore|SECURITY\.md|LICENSE|README\.md|Cargo\.(lock|toml)|\.github/workflows/[\w-]+\.yml'
-    'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|verbatim\.ico)|src/[\w/-]+\.rs|installer/(Verbatim\.iss|release\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
+    'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|logos/[\w-]+\.png|verbatim\.ico)|src/[\w/-]+\.rs|installer/(Verbatim\.iss|release\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
     'crates/[\w-]+/(Cargo\.toml|build\.rs|README\.md|src/[\w/-]+\.rs)'
 ) -join '|') + ')$'
 foreach ($path in $tracked) {

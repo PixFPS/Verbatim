@@ -15,18 +15,6 @@ pub enum JobStatus {
     Canceled,
 }
 
-impl JobStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            JobStatus::Queued => "Queued",
-            JobStatus::Running => "Running",
-            JobStatus::Completed => "Completed",
-            JobStatus::Failed => "Failed",
-            JobStatus::Canceled => "Canceled",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionJobRecord {
     pub id: String,
@@ -172,6 +160,10 @@ pub struct AppSettings {
     /// Ask GitHub for the latest release when Verbatim starts.
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    /// The answer to "install the NVIDIA GPU pack?": `None` until asked.
+    /// Remembered so the question appears once per data folder.
+    #[serde(default)]
+    pub nvidia_pack_choice: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -224,6 +216,7 @@ impl Default for AppSettings {
             last_project_path: None,
             ffmpeg_override: String::new(),
             check_for_updates: true,
+            nvidia_pack_choice: None,
         }
     }
 }

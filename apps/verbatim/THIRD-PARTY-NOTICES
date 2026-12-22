@@ -1,6 +1,6 @@
-Verbatim 0.1.0 — third-party notices for the Windows x64 build
+Verbatim — third-party notices for the Windows x64 build
 
-The licenses below apply to their respective components. The list includes alternative licenses where offered. Source for the unmodified Rust packages, including MPL-2.0 components, is available at the versioned links below. The application fonts have a separate OFL notice. Models are downloaded separately.
+The licenses below apply to their respective components. The list includes alternative licenses where offered. Source for the unmodified Rust packages, including MPL-2.0 components, is available at the versioned links below. The application fonts have a separate OFL notice. Models are downloaded separately. The NVIDIA, OpenAI, FFmpeg and Hugging Face logos are from Simple Icons (CC0-1.0, https://simpleicons.org). The SpeechBrain and Silero logos follow those on speechbrain.github.io and silero.ai. The marks are trademarks of their owners and only identify who made each model.
 
 ab_glyph 0.2.33  |  Apache-2.0  |  https://crates.io/crates/ab_glyph/0.2.33
 ab_glyph_rasterizer 0.1.10  |  Apache-2.0  |  https://crates.io/crates/ab_glyph_rasterizer/0.1.10

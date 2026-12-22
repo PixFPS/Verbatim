@@ -8,7 +8,7 @@ use crate::theme::{
 use crate::ui::components;
 use crate::ui::model_picker::engine_summary;
 use crate::ui::recorder_view::{RecorderAction, RecorderViewState};
-use egui::{Align, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Stroke, Ui, Vec2};
+use egui::{Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui, Vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -41,7 +41,7 @@ pub fn show_add_audio_view(
 ) -> AddAudioAction {
     let mut action = AddAudioAction::None;
 
-    components::page_header(ui, "Add Audio", None, |ui| {
+    components::page_header(ui, "New Project", None, |ui| {
         components::segmented_control(
             ui,
             mode,
@@ -186,156 +186,63 @@ pub fn show_add_audio_view(
                 }
             }
 
-            // Balanced 2-column bottom row: Recent Projects (left) + Active Engine (right)
-            let avail_w = ui.available_width();
-            let col_w = ((avail_w - 16.0) * 0.5).max(260.0);
+            // Two cards of the same height on one grid: Recent Projects and Active Engine.
+            let rows = recent.len().max(1) as f32;
+            let body_h = rows * CARD_ROW_H + (rows - 1.0) * CARD_ROW_GAP;
+            let col_w = ((ui.available_width() - 16.0) * 0.5).max(260.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-
-                // Left: Recent Projects
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        panel_frame()
-                            .inner_margin(Margin::symmetric(18, 16))
-                            .show(ui, |ui| {
-                                ui.set_width(col_w - 38.0);
-                                ui.label(RichText::new("Recent Projects").size(12.0).color(MUTED));
-                                ui.add_space(10.0);
-                                if recent.is_empty() {
-                                    ui.label(muted(
-                                        "No recent projects yet. Import a file or start recording.",
-                                    ));
-                                } else {
-                                    for (idx, (title, meta, path)) in recent.iter().enumerate() {
-                                        if idx > 0 {
-                                            ui.add_space(6.0);
-                                            ui.separator();
-                                            ui.add_space(6.0);
-                                        }
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        semibold(title).size(14.0).color(INK),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.label(
-                                                    RichText::new(meta)
-                                                        .size(12.0)
-                                                        .color(theme::INK_3),
-                                                )
-                                                .on_hover_text(path.to_string_lossy());
-                                            });
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let label = if idx == 0
-                                                        && last_project_path == Some(path)
-                                                    {
-                                                        "Open in Review"
-                                                    } else {
-                                                        "Open"
-                                                    };
-                                                    if ui
-                                                        .add(
-                                                            secondary_button(label)
-                                                                .min_size(Vec2::new(0.0, 30.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        action =
-                                                            AddAudioAction::OpenPath(path.clone());
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    }
+                home_card(ui, col_w, body_h, "Recent Projects", |_| {}, |ui| {
+                    if recent.is_empty() {
+                        card_row(ui, |ui| { ui.label(muted("No recent projects yet. Import a file or start recording.")); }, |_| {});
+                    }
+                    for (idx, (title, meta, path)) in recent.iter().enumerate() {
+                        if idx > 0 {
+                            let (gap, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CARD_ROW_GAP), egui::Sense::hover());
+                            ui.painter().hline(gap.x_range(), gap.center().y, Stroke::new(1.0_f32, theme::HAIRLINE));
+                        }
+                        let label = if idx == 0 && last_project_path == Some(path) { "Open in Review" } else { "Open" };
+                        card_row(
+                            ui,
+                            |ui| {
+                                ui.add(egui::Label::new(semibold(title).size(14.0).color(INK)).truncate());
+                                ui.add(egui::Label::new(RichText::new(meta).size(12.0).color(theme::INK_3)).truncate())
+                                    .on_hover_text(path.to_string_lossy());
+                            },
+                            |ui| {
+                                if ui.add(secondary_button(label).min_size(Vec2::new(0.0, 32.0))).clicked() {
+                                    action = AddAudioAction::OpenPath(path.clone());
                                 }
-                            });
-                    },
-                );
+                            },
+                        );
+                    }
+                });
 
-                // Right: Active Engine
                 let (model_display, hw, on_gpu) = engine_summary(settings);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        panel_frame()
-                            .inner_margin(Margin::symmetric(18, 16))
-                            .show(ui, |ui| {
-                                ui.set_width(col_w - 38.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Active Engine").size(12.0).color(MUTED),
-                                    );
-                                    if settings.folder_watch.enabled {
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                status_badge(
-                                                    ui,
-                                                    "Folder Watch On",
-                                                    GREEN,
-                                                    GREEN_BG,
-                                                );
-                                            },
-                                        );
-                                    }
-                                });
-                                ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        let dot_col = if on_gpu { GREEN } else { PURPLE };
-                                        let mut job = egui::text::LayoutJob::default();
-                                        job.append(
-                                            "●  ",
-                                            0.0,
-                                            egui::TextFormat {
-                                                font_id: FontId::proportional(11.0),
-                                                color: dot_col,
-                                                valign: Align::Center,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        job.append(
-                                            &model_display,
-                                            0.0,
-                                            egui::TextFormat {
-                                                font_id: FontId::new(
-                                                    14.5,
-                                                    FontFamily::Name(theme::SEMIBOLD_FONT.into()),
-                                                ),
-                                                color: INK,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        ui.label(job);
-                                        ui.label(
-                                            RichText::new(hw).size(12.5).color(theme::INK_3),
-                                        );
-                                    });
-                                    ui.with_layout(
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .add(
-                                                    secondary_button("Change Model")
-                                                        .min_size(Vec2::new(116.0, 34.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                action = AddAudioAction::GoToModels;
-                                            }
-                                        },
-                                    );
-                                });
+                let folder_watch = |ui: &mut Ui| {
+                    if settings.folder_watch.enabled {
+                        status_badge(ui, "Folder Watch On", GREEN, GREEN_BG);
+                    }
+                };
+                home_card(ui, col_w, body_h, "Active Engine", folder_watch, |ui| {
+                    card_row(
+                        ui,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 17.0), egui::Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.5, if on_gpu { GREEN } else { PURPLE });
+                                ui.add(egui::Label::new(semibold(&model_display).size(14.0).color(INK)).truncate());
                             });
-                    },
-                );
+                            ui.add(egui::Label::new(RichText::new(hw).size(12.0).color(theme::INK_3)).truncate());
+                        },
+                        |ui| {
+                            if ui.add(secondary_button("Change Model").min_size(Vec2::new(0.0, 32.0))).clicked() {
+                                action = AddAudioAction::GoToModels;
+                            }
+                        },
+                    );
+                });
             });
         }
         AddAudioMode::Record => {
@@ -355,6 +262,47 @@ pub fn show_add_audio_view(
     }
 
     action
+}
+
+const CARD_ROW_H: f32 = 40.0;
+const CARD_ROW_GAP: f32 = 17.0;
+
+/// A titled panel whose header and body heights don't depend on what is in them,
+/// so cards side by side line up.
+fn home_card(ui: &mut Ui, width: f32, body_h: f32, title: &str, badge: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        panel_frame().inner_margin(Margin::symmetric(18, 13)).show(ui, |ui| {
+            let w = width - 38.0;
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Tall enough for a status badge.
+            ui.allocate_ui_with_layout(Vec2::new(w, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(Vec2::new(w, 24.0));
+                ui.label(RichText::new(title).size(12.0).color(MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), badge);
+            });
+            ui.add_space(9.0);
+            ui.allocate_ui_with_layout(Vec2::new(w, body_h), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_height(body_h);
+                body(ui);
+            });
+        });
+    });
+}
+
+/// Two lines of text at the left and a button centered on them at the right.
+fn card_row(ui: &mut Ui, text: impl FnOnce(&mut Ui), control: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CARD_ROW_H), egui::Sense::hover());
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+    control(&mut right);
+    let used = right.min_rect().width();
+    let left = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - used - 16.0, rect.bottom()));
+    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+    left.spacing_mut().item_spacing.y = 3.0;
+    // `horizontal` would otherwise make a line as tall as a button.
+    left.spacing_mut().interact_size.y = 0.0;
+    left.add_space(2.0);
+    text(&mut left);
 }
 
 #[test]
@@ -381,4 +329,27 @@ fn engine_card_describes_cloud_and_local_engines() {
     assert_eq!(engine_summary(&s).1, "6 CPU Threads");
     s.use_gpu = true;
     assert_eq!(engine_summary(&s).2, cfg!(feature = "vulkan"));
+}
+
+#[test]
+fn a_badge_does_not_make_a_home_card_taller() {
+    let ctx = egui::Context::default();
+    theme::install_fonts_and_theme(&ctx);
+    let mut heights = Vec::new();
+    // Fonts load on the first pass.
+    for _ in 0..2 {
+        heights.clear();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for on in [false, true] {
+                    let card = ui.scope(|ui| {
+                        let badge = |ui: &mut Ui| if on { status_badge(ui, "Folder Watch On", GREEN, GREEN_BG) };
+                        home_card(ui, 400.0, CARD_ROW_H, "Active Engine", badge, |_| {});
+                    });
+                    heights.push(card.response.rect.height());
+                }
+            });
+        });
+    }
+    assert_eq!(heights[0], heights[1]);
 }

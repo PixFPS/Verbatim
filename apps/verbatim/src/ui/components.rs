@@ -175,6 +175,28 @@ pub fn empty_state(
     );
 }
 
+/// Square borderless button with a painted icon; red on hover when `danger`.
+pub fn icon_button(
+    ui: &mut Ui,
+    size: f32,
+    danger: bool,
+    paint: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32),
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        let fill = if danger { theme::RED_BG } else { HOVER };
+        ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    }
+    let color = match (hovered, danger) {
+        (true, true) => theme::RED,
+        (true, false) => INK,
+        _ => MUTED,
+    };
+    paint(ui.painter(), rect.center(), size * 0.5, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Subtle borderless ghost button for secondary inline actions.
 pub fn ghost_button(text: &str, color: Color32) -> egui::Button<'_> {
     egui::Button::new(

@@ -5,6 +5,7 @@ use crate::models::{
 };
 use crate::storage::AppSettings;
 use crate::theme::{self, muted, primary_button, secondary_button, semibold, PURPLE};
+use crate::ui::models_view::display_name;
 use egui::{Align, Layout, Ui};
 use std::collections::{HashMap, VecDeque};
 
@@ -74,7 +75,7 @@ impl Setup {
                 if let Some(current) = self.queue.front() {
                     let step = self.total - self.queue.len() + 1;
                     ui.label(semibold(format!("Installing {step} of {}", self.total)).color(PURPLE));
-                    ui.label(theme::section_title(current.name));
+                    ui.label(theme::section_title(display_name(current)));
                     ui.add_space(10.0);
                     if let Some(p) = downloads.get(current.id) {
                         let fraction = p.bytes_total.map(|n| p.bytes_done as f32 / n.max(1) as f32);
@@ -110,7 +111,7 @@ impl Setup {
                         ui.label(muted("Most MP4 and MKV files work without it. You can add it later in Models."));
                     }
                     ui.add_space(8.0);
-                    ui.label(semibold(selected.name));
+                    ui.label(semibold(display_name(&selected)));
                     ui.label(muted("Includes speaker identification and voice activity detection."));
                     if let Some(error) = &self.error {
                         ui.colored_label(theme::RED, error);
@@ -143,13 +144,13 @@ impl Setup {
                     ui.add_space(6.0);
                     let label = |m: &ModelSpec| {
                         let hint = if m.id == RECOMMENDED_ASR_ID { "  ·  Recommended" } else { "" };
-                        format!("{}  ·  {} MB{hint}", m.name, m.size_mb)
+                        format!("{}  ·  {} MB{hint}", display_name(m), m.size_mb)
                     };
                     egui::ComboBox::from_id_salt("setup_model")
                         .width(ui.available_width())
                         .selected_text(label(&selected))
                         .show_ui(ui, |ui| {
-                            for m in catalog().iter().filter(|m| m.backend.is_some()) {
+                            for m in catalog().iter().filter(|m| m.backend.is_some() && m.is_offered()) {
                                 ui.selectable_value(&mut self.selected, m.id, label(m));
                             }
                         });
@@ -157,7 +158,7 @@ impl Setup {
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(semibold("Included automatically"));
-                    ui.label(muted("The Speaker Diarization Pack labels voices. Silero VAD detects speech and trims silence."));
+                    ui.label(muted("Speaker Identification labels voices. Voice Activity Detection finds speech and trims silence."));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.add(secondary_button("Open Existing Project")).clicked() {

@@ -2,6 +2,7 @@ pub mod add_audio;
 pub mod components;
 pub mod dialogs;
 pub mod export_view;
+mod logos;
 mod model_picker;
 pub mod models_view;
 pub mod queue;
@@ -19,12 +20,12 @@ use crate::project::export::ExportOptions;
 use crate::project::Project;
 use crate::storage::{AppSettings, JobStatus, Storage, TranscriptionJobRecord};
 use crate::theme::{
-    self, install_fonts_and_theme, muted, BG, BORDER, INK, MUTED, PANEL, PURPLE,
+    self, install_fonts_and_theme, muted, BG, INK, MUTED, PURPLE,
 };
 use crate::ui::add_audio::{show_add_audio_view, AddAudioAction, AddAudioMode};
 use crate::ui::dialogs::{NewTranscriptionDialog, UrlImportDialog, VoiceCountDialog};
 use crate::ui::export_view::{show_export_view, ExportViewAction};
-use crate::ui::models_view::{show_models_view, ModelsAction};
+use crate::ui::models_view::{show_models_view, ModelsAction, NvidiaStatus};
 use crate::ui::queue::{show_queue_view, QueueAction};
 use crate::ui::recorder_view::{RecorderAction, RecorderViewState};
 use crate::ui::settings_view::show_settings_view;
@@ -33,7 +34,7 @@ use crate::ui::workbench::{WorkbenchAction, WorkbenchState};
 use crate::worker::{is_supported_media, WorkerCommand, WorkerEvent, WorkerHandle};
 use eframe::egui;
 use egui::{
-    Align, CentralPanel, Color32, Context, CornerRadius, FontFamily, FontId, Key, Layout, Margin,
+    Align, CentralPanel, Color32, Context, FontFamily, FontId, Key, Layout, Margin,
     RichText, Stroke, TopBottomPanel, Vec2,
 };
 use std::collections::{HashMap, VecDeque};
@@ -131,6 +132,28 @@ fn status_bar_never_calls_a_missing_model_ready() {
     assert!(default_model_ready(&s));
 }
 
+/// What to do about a job whose model is gone. Models lists only what it still offers.
+fn missing_model_message(model_id: &str) -> String {
+    match crate::models::find_spec(model_id) {
+        Some(spec) if spec.is_offered() => format!("{} first.", models_view::install_hint(spec.name)),
+        Some(spec) => format!(
+            "{} is no longer offered. Add the file again in New Project and choose another model.",
+            models_view::display_name(&spec)
+        ),
+        None => "This job's model is missing. Add the file again in New Project and choose another model.".into(),
+    }
+}
+
+#[test]
+fn a_missing_model_message_never_sends_people_to_an_unlisted_model() {
+    let offered = missing_model_message(crate::models::RECOMMENDED_ASR_ID);
+    assert_eq!(offered, "Download Parakeet TDT 0.6B v2 in Models first.");
+    for id in ["whisper-small", "custom:gone"] {
+        let text = missing_model_message(id);
+        assert!(text.contains("New Project") && !text.contains("in Models"), "{text}");
+    }
+}
+
 /// Status text after a drop, naming what Verbatim couldn't open.
 fn drop_message(media: &[PathBuf], skipped: &[PathBuf]) -> String {
     let name = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
@@ -190,6 +213,8 @@ pub struct VerbatimApp {
     export_opts: ExportOptions,
 
     active_downloads: HashMap<String, DownloadProgress>,
+    /// Why the last download of a model failed, until it is tried again.
+    download_errors: HashMap<String, String>,
     setup: Setup,
 
     // Dialogs
@@ -209,14 +234,33 @@ pub struct VerbatimApp {
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
 
-    /// Shows the delete confirmation for the open project.
-    confirm_delete_project: Option<(PathBuf, PathBuf)>,
+    /// A project or job waiting for the user to confirm its deletion.
+    confirm_delete: Option<PendingDelete>,
     update_rx: Option<std::sync::mpsc::Receiver<crate::update::UpdateInfo>>,
+    /// Background NVIDIA GPU detection, started once at launch.
+    nvidia_rx: Option<std::sync::mpsc::Receiver<Option<crate::models::gpu_pack::NvidiaGpu>>>,
+    nvidia_gpu: Option<crate::models::gpu_pack::NvidiaGpu>,
+    nvidia_dialog: crate::ui::dialogs::NvidiaPackDialog,
     update_available: Option<crate::update::UpdateInfo>,
     update_state: UpdateState,
     update_download_rx: Option<std::sync::mpsc::Receiver<crate::update::InstallProgress>>,
     /// The taskbar-sized window icon is set on the first frame.
     native_icons_set: bool,
+}
+
+fn download_name(id: &str) -> String {
+    crate::models::find_spec(id).map_or_else(|| id.to_string(), |m| models_view::display_name(&m).to_string())
+}
+
+/// What the delete confirmation will act on.
+struct PendingDelete {
+    title: String,
+    /// The project file and what moves to the Recycle Bin (the file or its whole folder).
+    project: Option<(PathBuf, PathBuf)>,
+    /// Set when asked from a Transcribe row, which can also just leave the list.
+    job_id: Option<String>,
+    /// The job saved a transcript that has since been moved or deleted.
+    file_missing: bool,
 }
 
 /// Progress of the in-app update offered in the banner.
@@ -311,6 +355,17 @@ impl VerbatimApp {
         // Skipped for screenshot runs.
         let update_rx = (settings.check_for_updates && screenshot_path.is_none())
             .then(|| crate::update::spawn_check(cc.egui_ctx.clone()));
+        // Screenshots detect inline (a few milliseconds) and never show the install prompt.
+        let nvidia_gpu = screenshot_path.is_some().then(crate::models::gpu_pack::detect_nvidia_gpu).flatten();
+        let nvidia_rx = screenshot_path.is_none().then(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = cc.egui_ctx.clone();
+            let _ = std::thread::Builder::new().name("gpu-detect".into()).spawn(move || {
+                let _ = tx.send(crate::models::gpu_pack::detect_nvidia_gpu());
+                ctx.request_repaint();
+            });
+            rx
+        });
 
         let mut app = Self {
             tab: initial_tab,
@@ -325,6 +380,7 @@ impl VerbatimApp {
             recorder_view: RecorderViewState::default(),
             export_opts: ExportOptions::default(),
             active_downloads: HashMap::new(),
+            download_errors: HashMap::new(),
             setup: Setup::default(),
             new_job_dialogs: VecDeque::new(),
             submitted_downloads: HashMap::new(),
@@ -337,8 +393,11 @@ impl VerbatimApp {
             reclustering: None,
             screenshot_path,
             screenshot_frames: 0,
-            confirm_delete_project: None,
+            confirm_delete: None,
             update_rx,
+            nvidia_rx,
+            nvidia_gpu,
+            nvidia_dialog: Default::default(),
             update_available: None,
             update_state: UpdateState::Offered,
             update_download_rx: None,
@@ -350,65 +409,119 @@ impl VerbatimApp {
     }
 
     fn request_project_deletion(&mut self) {
-        let Some(file) = self.workbench.project.as_ref().and_then(|p| p.path.clone()) else {
+        let Some(proj) = self.workbench.project.as_ref() else { return };
+        let Some(file) = proj.path.clone() else {
             self.status_line = "This project has no saved file.".into();
             return;
         };
         match crate::project::deletion_target(&file, &crate::models::projects_dir()) {
-            Ok(target) => self.confirm_delete_project = Some((file, target)),
+            Ok(target) => {
+                self.confirm_delete = Some(PendingDelete { title: proj.title.clone(), project: Some((file, target)), job_id: None, file_missing: false })
+            }
             Err(e) => self.status_line = format!("Could not check the project file: {e}"),
         }
     }
 
-    fn show_delete_confirmation(&mut self, ctx: &Context) {
-        let Some((file, target)) = self.confirm_delete_project.as_ref() else { return };
-        let Some(proj) = self.workbench.project.as_ref().filter(|p| p.path.as_ref() == Some(file)) else {
-            self.confirm_delete_project = None;
-            return;
+    /// A row's Delete on the Projects page. Running jobs are canceled first, in the row.
+    fn request_job_deletion(&mut self, id: &str) {
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else { return };
+        let file = job.project_path.as_ref().map(PathBuf::from).filter(|p| p.is_file());
+        let project = match file.map(|f| crate::project::deletion_target(&f, &crate::models::projects_dir()).map(|t| (f, t))) {
+            Some(Ok(pair)) => Some(pair),
+            Some(Err(e)) => {
+                self.status_line = format!("Could not check the project file: {e}");
+                return;
+            }
+            None => None,
         };
-        let detail = if target == &std::path::absolute(file).unwrap_or_else(|_| file.clone()) {
-            format!("Only {} moves to the Recycle Bin. Other files in its folder stay where they are.",
-                file.file_name().unwrap_or_default().to_string_lossy())
-        } else {
-            "Its folder, including the transcript and the audio Verbatim copied, moves to the Recycle Bin.".to_string()
-        };
-        let title = proj.title.clone();
+        let file_missing = project.is_none() && job.project_path.is_some();
+        self.confirm_delete = Some(PendingDelete { title: job.title.clone(), project, job_id: Some(id.to_string()), file_missing });
+    }
 
-        let mut confirmed = false;
-        let mut cancel_clicked = false;
+    fn show_delete_confirmation(&mut self, ctx: &Context) {
+        let Some(pending) = self.confirm_delete.as_ref() else { return };
+        let title = pending.title.clone();
+        let from_list = pending.job_id.is_some();
+        let nothing_on_disk = if pending.file_missing {
+            "Its project file was moved or deleted, so nothing on disk changes."
+        } else {
+            "No transcript was saved for it, so nothing on disk changes."
+        };
+        let detail = match &pending.project {
+            Some((file, target)) if target == &std::path::absolute(file).unwrap_or_else(|_| file.clone()) => Some(format!(
+                "Only {} moves to the Recycle Bin. Other files in its folder stay where they are.",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            )),
+            Some(_) => Some("Its folder, including the transcript and the audio Verbatim copied, moves to the Recycle Bin.".to_string()),
+            None => None,
+        };
+
+        #[derive(PartialEq)]
+        enum Choice { Delete, ListOnly, Cancel }
+        let mut choice = None;
+        let has_files = detail.is_some();
         let close = components::modal_shell(
             ctx,
-            "Delete Project",
-            &format!("Delete “{title}”?"),
+            if has_files { "Delete Project" } else { "Remove Transcription" },
+            &if has_files { format!("Delete “{title}”?") } else { format!("Remove “{title}” from the list?") },
             None,
-            440.0,
+            460.0,
             |ui| {
-                ui.label(RichText::new(detail).color(INK));
-                ui.add_space(4.0);
-                ui.label(muted("You can restore it from the Recycle Bin."));
-                components::modal_footer(ui, |ui| {
-                    if ui
-                        .add(theme::danger_button("Delete").min_size(Vec2::new(96.0, 36.0)))
-                        .clicked()
-                    {
-                        confirmed = true;
+                match &detail {
+                    Some(d) => {
+                        ui.label(RichText::new(d).color(INK));
+                        ui.add_space(4.0);
+                        ui.label(muted("You can restore it from the Recycle Bin."));
                     }
-                    if ui
-                        .add(theme::secondary_button("Cancel").min_size(Vec2::new(86.0, 36.0)))
-                        .clicked()
-                    {
-                        cancel_clicked = true;
+                    None => {
+                        ui.label(RichText::new(nothing_on_disk).color(INK));
+                    }
+                }
+                components::modal_footer(ui, |ui| {
+                    let label = if has_files { "Delete" } else { "Remove" };
+                    if ui.add(theme::danger_button(label).min_size(Vec2::new(96.0, 36.0))).clicked() {
+                        choice = Some(Choice::Delete);
+                    }
+                    if ui.add(theme::secondary_button("Cancel").min_size(Vec2::new(86.0, 36.0))).clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                    if has_files && from_list {
+                        ui.add_space(8.0);
+                        if ui
+                            .add(components::ghost_button("Remove from List Only", MUTED))
+                            .on_hover_text("Keep the project files and hide this row")
+                            .clicked()
+                        {
+                            choice = Some(Choice::ListOnly);
+                        }
                     }
                 });
             },
-        ) || cancel_clicked;
-        if close {
-            self.confirm_delete_project = None;
-        } else if confirmed {
-            if let Some((file, target)) = self.confirm_delete_project.take() {
-                self.delete_open_project(file, target);
+        );
+        if close || choice == Some(Choice::Cancel) {
+            self.confirm_delete = None;
+            return;
+        }
+        let Some(choice) = choice else { return };
+        let Some(pending) = self.confirm_delete.take() else { return };
+        match (choice, pending.project) {
+            (Choice::Delete, Some((file, target))) => self.delete_project(file, target),
+            (_, _) => {
+                if let Some(id) = pending.job_id {
+                    self.remove_job(&id);
+                    self.status_line = format!("Removed “{title}” from the list.");
+                }
             }
         }
+    }
+
+    /// Drops a job from the list and the database; a waiting job is canceled so it never runs unseen.
+    fn remove_job(&mut self, id: &str) {
+        if self.jobs.iter().any(|j| j.id == id && j.status == JobStatus::Queued) {
+            let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id.to_string()));
+        }
+        self.jobs.retain(|j| j.id != id);
+        let _ = self.storage.delete_job(id);
     }
 
     /// Saves and closes the open project. Returns false if saving failed.
@@ -430,17 +543,28 @@ impl VerbatimApp {
         true
     }
 
-    fn delete_open_project(&mut self, project_file: PathBuf, target: PathBuf) {
+    /// Moves a project to the Recycle Bin, closing it first if it is open.
+    fn delete_project(&mut self, project_file: PathBuf, target: PathBuf) {
         let current = crate::project::deletion_target(&project_file, &crate::models::projects_dir());
         if current.as_ref().ok() != Some(&target) {
             self.status_line = "Project files changed. Check the folder and try again.".into();
             return;
         }
-        // Keep the editor and undo history intact if Windows refuses the move.
-        self.player.stop();
+        let is_open = self.workbench.project.as_ref().and_then(|p| p.path.as_ref()) == Some(&project_file);
+        // Release the audio first, but keep the editor and undo history if Windows refuses the move.
+        if is_open {
+            self.player.stop();
+        }
         match crate::project::move_to_recycle_bin(&target) {
             Ok(()) => {
-                self.workbench = WorkbenchState::default();
+                if is_open {
+                    self.workbench = WorkbenchState::default();
+                    self.settings.last_project_path = None;
+                    let _ = self.storage.save_settings(&self.settings);
+                    if matches!(self.tab, ActiveTab::Review | ActiveTab::Export) {
+                        self.tab = ActiveTab::AddAudio;
+                    }
+                }
                 let removed: Vec<String> = self
                     .jobs
                     .iter()
@@ -451,9 +575,6 @@ impl VerbatimApp {
                     let _ = self.storage.delete_job(id);
                 }
                 self.jobs.retain(|j| !removed.contains(&j.id));
-                self.settings.last_project_path = None;
-                let _ = self.storage.save_settings(&self.settings);
-                self.tab = ActiveTab::AddAudio;
                 self.status_line = "Moved the project to the Recycle Bin.".into();
             }
             Err(e) => {
@@ -549,7 +670,7 @@ impl VerbatimApp {
     fn enqueue_jobs(&mut self, jobs: Vec<TranscriptionJobRecord>, from_watch: bool) {
         for mut job in jobs {
             if !crate::models::model_ready(job.backend, &job.model_id) {
-                self.status_line = "Install the selected transcription model in Models before retrying.".into();
+                self.status_line = missing_model_message(&job.model_id);
                 return;
             }
             // The worker runs one transcription at a time; progress marks it Running.
@@ -596,6 +717,26 @@ impl VerbatimApp {
         }
     }
 
+    /// Asks about the NVIDIA GPU pack once, when a supported GPU is found and the
+    /// pack is neither installed nor downloading.
+    fn poll_nvidia_detection(&mut self) {
+        let Some(rx) = &self.nvidia_rx else { return };
+        let Ok(gpu) = rx.try_recv() else { return };
+        self.nvidia_rx = None;
+        self.nvidia_gpu = gpu.clone();
+        let Some(gpu) = gpu else { return };
+        let pack_id = crate::models::NVIDIA_PACK_ID;
+        let installed = crate::models::gpu_pack::is_installed();
+        if gpu.supported()
+            && !installed
+            // A "yes" whose download never finished is asked again.
+            && self.settings.nvidia_pack_choice != Some(false)
+            && !self.active_downloads.contains_key(pack_id)
+        {
+            self.nvidia_dialog.gpu = Some(gpu);
+        }
+    }
+
     fn start_download(&mut self, id: &str) {
         // A download started on the Models tab may already be part of setup.
         if self.active_downloads.contains_key(id) {
@@ -613,7 +754,8 @@ impl VerbatimApp {
             self.setup.queue.clear();
             return;
         }
-        self.status_line = format!("Downloading {}…", model.name);
+        self.download_errors.remove(id);
+        self.status_line = format!("Downloading {}…", models_view::display_name(&model));
         // Mark it busy before the first network response so another click cannot start it twice.
         self.active_downloads.insert(
             model_id.clone(),
@@ -731,7 +873,7 @@ impl VerbatimApp {
                             self.status_line = "Setup complete. Ready to transcribe.".into();
                         }
                     } else {
-                        self.status_line = format!("Downloaded '{model_id}'.");
+                        self.status_line = format!("Installed {}.", download_name(&model_id));
                     }
                 }
                 WorkerEvent::DownloadFailed { model_id, error } => {
@@ -740,7 +882,11 @@ impl VerbatimApp {
                         self.setup.stop(&self.settings);
                         self.setup.error = Some(format!("{}. Choose a download option to resume.", error.trim_end_matches('.')));
                     }
-                    self.status_line = format!("Download failed for '{model_id}': {error}");
+                    self.status_line = format!("Couldn't download {}: {error}", download_name(&model_id));
+                    // Canceling is a choice, not a failure to report on the row.
+                    if !error.to_ascii_lowercase().contains("cancel") {
+                        self.download_errors.insert(model_id, error);
+                    }
                 }
                 WorkerEvent::LiveTranscriptUpdated { session, text } => {
                     if self.recorder.active && self.recorder.session == session
@@ -904,6 +1050,7 @@ impl eframe::App for VerbatimApp {
             }
         }
         self.poll_update_download(ctx);
+        self.poll_nvidia_detection();
         self.poll_url_import();
         self.poll_custom_import();
 
@@ -987,10 +1134,10 @@ impl eframe::App for VerbatimApp {
                 let dl_cnt = self.active_downloads.len();
 
                 let nav_items: [(ActiveTab, &str, bool, Option<usize>); 4] = [
-                    (ActiveTab::AddAudio, "Add Audio", true, None),
+                    (ActiveTab::AddAudio, "New Project", true, None),
                     (
                         ActiveTab::Transcribe,
-                        "Transcribe",
+                        "Projects",
                         true,
                         (running_cnt > 0).then_some(running_cnt),
                     ),
@@ -1030,60 +1177,19 @@ impl eframe::App for VerbatimApp {
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     let (model_display, hw, on_gpu) = model_picker::engine_summary(&self.settings);
                     let model_ready = default_model_ready(&self.settings);
-                    let card_resp = egui::Frame::new()
-                        .fill(PANEL)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if model_ready { BORDER } else { theme::WARN_BORDER },
-                        ))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let dot_col = if !model_ready {
-                                    theme::YELLOW
-                                } else if on_gpu {
-                                    theme::GREEN
-                                } else {
-                                    PURPLE
-                                };
-                                let (dot_r, _) =
-                                    ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                                ui.painter().circle_filled(dot_r.center(), 3.5, dot_col);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&model_display)
-                                            .font(FontId::new(
-                                                12.0,
-                                                FontFamily::Name(theme::SEMIBOLD_FONT.into()),
-                                            ))
-                                            .color(INK),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(if model_ready {
-                                        hw.as_str()
-                                    } else {
-                                        "Model not installed"
-                                    })
-                                    .size(11.0)
-                                    .color(if model_ready {
-                                        theme::INK_3
-                                    } else {
-                                        theme::YELLOW
-                                    }),
-                                )
-                                .truncate(),
-                            );
-                        })
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_text("Open Models");
+                    let dot = if !model_ready {
+                        theme::YELLOW
+                    } else if on_gpu {
+                        theme::GREEN
+                    } else {
+                        PURPLE
+                    };
+                    let (sub, sub_color) = if model_ready {
+                        (hw.as_str(), theme::INK_3)
+                    } else {
+                        ("Model not installed", theme::YELLOW)
+                    };
+                    let card_resp = sidebar_engine_row(ui, &model_display, sub, sub_color, dot).on_hover_text("Open Models");
                     if card_resp.clicked() {
                         self.tab = ActiveTab::Models;
                     }
@@ -1422,14 +1528,7 @@ impl eframe::App for VerbatimApp {
                                 self.enqueue_jobs(vec![job.retry()], false);
                             }
                         }
-                        QueueAction::DeleteJob(id) => {
-                            // A removed waiting job must not run unseen later.
-                            if self.jobs.iter().any(|j| j.id == id && j.status == JobStatus::Queued) {
-                                let _ = self.worker.cmd_tx.send(WorkerCommand::CancelJob(id.clone()));
-                            }
-                            self.jobs.retain(|j| j.id != id);
-                            let _ = self.storage.delete_job(&id);
-                        }
+                        QueueAction::DeleteJob(id) => self.request_job_deletion(&id),
                     }
                 }
                 ActiveTab::Review => match self.workbench.show(ui, &mut self.player) {
@@ -1466,11 +1565,18 @@ impl eframe::App for VerbatimApp {
                     }
                 }
                 ActiveTab::Models => {
+                    let nvidia = match (&self.nvidia_rx, &self.nvidia_gpu) {
+                        (Some(_), _) => NvidiaStatus::Detecting,
+                        (None, Some(gpu)) => NvidiaStatus::Found(gpu),
+                        (None, None) => NvidiaStatus::None,
+                    };
                     match show_models_view(
                         ui,
                         &self.settings,
                         &self.active_downloads,
+                        &self.download_errors,
                         !self.setup.queue.is_empty(),
+                        nvidia,
                     ) {
                         ModelsAction::None => {}
                         ModelsAction::ChooseModel(id) => {
@@ -1510,9 +1616,14 @@ impl eframe::App for VerbatimApp {
                             let _ = self.storage.save_settings(&self.settings);
                             self.status_line = format!("Default model set to '{model_id}'.");
                         }
-                        ModelsAction::StatusMessage(m) => {
+                        ModelsAction::Deleted { model_id, message } => {
                             self.refresh_default_model();
-                            self.status_line = m;
+                            self.status_line = message;
+                            // Removing the pack by hand answers the startup question too.
+                            if model_id == crate::models::NVIDIA_PACK_ID {
+                                self.settings.nvidia_pack_choice = Some(false);
+                                let _ = self.storage.save_settings(&self.settings);
+                            }
                         }
                     }
                 }
@@ -1600,14 +1711,28 @@ impl eframe::App for VerbatimApp {
             self.handle_url_import(url, ctx);
         }
 
-        if self.confirm_delete_project.is_some() {
+        if let Some(choice) = self.nvidia_dialog.show(ctx) {
+            use crate::ui::dialogs::NvidiaPackChoice;
+            let install = matches!(choice, NvidiaPackChoice::Install);
+            self.settings.nvidia_pack_choice = Some(install);
+            let _ = self.storage.save_settings(&self.settings);
+            if install {
+                self.start_download(crate::models::NVIDIA_PACK_ID);
+                self.tab = ActiveTab::Models;
+            } else {
+                self.status_line = "You can install the NVIDIA GPU Pack later in Models.".into();
+            }
+        }
+
+        if self.confirm_delete.is_some() {
             self.show_delete_confirmation(ctx);
         }
 
         // Pixel-perfect native GPU screenshot capture when invoked with `--screenshot=PATH`
         if let Some(ref out_path) = self.screenshot_path.clone() {
             self.screenshot_frames += 1;
-            if self.screenshot_frames == 4 {
+            // Late enough for dialogs to finish fading in.
+            if self.screenshot_frames == 60 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             let captured = ctx.input(|i| {
@@ -1718,6 +1843,31 @@ fn sidebar_nav_item(
     }
 
     resp
+}
+
+/// The active model at the foot of the sidebar, on the same grid as the nav items above it.
+fn sidebar_engine_row(ui: &mut egui::Ui, name: &str, sub: &str, sub_color: Color32, dot: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), egui::Sense::click());
+    let p = ui.painter();
+    p.hline(rect.x_range(), rect.top() - 8.0, Stroke::new(1.0_f32, theme::HAIRLINE));
+    if resp.hovered() {
+        p.rect_filled(rect, 8.0, theme::HOVER);
+    }
+    let left = rect.left() + 34.0;
+    let line = |text: &str, font: FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - 8.0 - left);
+        p.layout_job(job)
+    };
+    let name = line(name, FontId::new(13.0, FontFamily::Name(theme::SEMIBOLD_FONT.into())), INK);
+    let sub = line(sub, FontId::proportional(11.5), sub_color);
+    let gap = 2.0;
+    let top = rect.center().y - (name.size().y + gap + sub.size().y) * 0.5;
+    p.circle_filled(egui::pos2(rect.left() + 18.0, top + name.size().y * 0.5), 3.5, dot);
+    let sub_top = top + name.size().y + gap;
+    p.galley(egui::pos2(left, top), name, INK);
+    p.galley(egui::pos2(left, sub_top), sub, sub_color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn ellipsize_middle(s: &str, max_chars: usize) -> String {
