@@ -2,21 +2,21 @@ use crate::audio::find_ffmpeg;
 use crate::engines::{language_label, LANGUAGES};
 use crate::storage::{ApiProfile, AppSettings};
 use crate::theme::{
-    muted, panel_frame, primary_button, secondary_button, section_title, semibold, status_badge,
-    BORDER, GREEN, GREEN_BG, PURPLE, YELLOW, YELLOW_BG,
+    self, muted, panel_frame, secondary_button, semibold, status_badge, GREEN, GREEN_BG, YELLOW,
+    YELLOW_BG,
 };
-use egui::{Color32, CornerRadius, Margin, ScrollArea, Stroke, TextEdit, Ui, Vec2};
+use crate::ui::components;
+use egui::{Margin, ScrollArea, TextEdit, Ui, Vec2};
 
 pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
     let mut changed = false;
 
-    ui.add_space(6.0);
-    ui.label(section_title("Settings"));
-    ui.add_space(4.0);
-    ui.label(muted(
-        "Configure default engines, hardware acceleration, OpenAI-compatible APIs, and automatic folder watching. Changes save automatically.",
-    ));
-    ui.add_space(12.0);
+    components::page_header(
+        ui,
+        "Settings",
+        Some("Configure default engines, hardware acceleration, OpenAI-compatible APIs, and automatic folder watching. Changes save automatically."),
+        |_| {},
+    );
 
     ScrollArea::vertical()
         .id_salt("settings_scroll")
@@ -81,12 +81,12 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                             ui.end_row();
 
                             ui.label(semibold("GPU Acceleration"));
-                            if ui
-                                .checkbox(
-                                    &mut settings.use_gpu,
-                                    "Use GPU for Whisper (Vulkan) and ONNX models (DirectML)",
-                                )
-                                .changed()
+                            if theme::styled_checkbox(
+                                ui,
+                                &mut settings.use_gpu,
+                                "Use GPU for Whisper (Vulkan) and ONNX models (CUDA / DirectML)",
+                            )
+                            .changed()
                             {
                                 changed = true;
                             }
@@ -107,24 +107,32 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
 
                             ui.label(semibold("Processing Defaults"));
                             ui.horizontal(|ui| {
-                                if ui
-                                    .checkbox(&mut settings.use_vad_by_default, "Enable VAD")
-                                    .changed()
+                                if theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.use_vad_by_default,
+                                    "Enable VAD",
+                                )
+                                .changed()
                                 {
                                     changed = true;
                                 }
-                                if ui
-                                    .checkbox(
-                                        &mut settings.diarize_by_default,
-                                        "Identify Speakers by Default",
-                                    )
-                                    .changed()
+                                ui.add_space(8.0);
+                                if theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.diarize_by_default,
+                                    "Identify Speakers by Default",
+                                )
+                                .changed()
                                 {
                                     changed = true;
                                 }
-                                if ui
-                                    .checkbox(&mut settings.word_timestamps, "Word Timestamps")
-                                    .changed()
+                                ui.add_space(8.0);
+                                if theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.word_timestamps,
+                                    "Word Timestamps",
+                                )
+                                .changed()
                                 {
                                     changed = true;
                                 }
@@ -132,12 +140,12 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                             ui.end_row();
 
                             ui.label(semibold("Updates"));
-                            if ui
-                                .checkbox(
-                                    &mut settings.check_for_updates,
-                                    "Check for updates when Verbatim starts",
-                                )
-                                .changed()
+                            if theme::styled_checkbox(
+                                ui,
+                                &mut settings.check_for_updates,
+                                "Check for updates when Verbatim starts",
+                            )
+                            .changed()
                             {
                                 changed = true;
                             }
@@ -255,12 +263,12 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
 
                 // 3. Folder Watch (Buzz Feature Parity)
                 section_card(ui, "Folder Watch", |ui| {
-                    if ui
-                        .checkbox(
-                            &mut settings.folder_watch.enabled,
-                            "Watch input folder for new audio/video files and transcribe automatically",
-                        )
-                        .changed()
+                    if theme::styled_checkbox(
+                        ui,
+                        &mut settings.folder_watch.enabled,
+                        "Watch input folder for new audio/video files and transcribe automatically",
+                    )
+                    .changed()
                     {
                         changed = true;
                     }
@@ -317,18 +325,33 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
 
                             ui.label(semibold("Auto-Export Formats"));
                             ui.horizontal(|ui| {
-                                changed |= ui
-                                    .checkbox(&mut settings.folder_watch.export_txt, "TXT")
-                                    .changed();
-                                changed |= ui
-                                    .checkbox(&mut settings.folder_watch.export_srt, "SRT")
-                                    .changed();
-                                changed |= ui
-                                    .checkbox(&mut settings.folder_watch.export_vtt, "VTT")
-                                    .changed();
-                                changed |= ui
-                                    .checkbox(&mut settings.folder_watch.export_json, "JSON")
-                                    .changed();
+                                changed |= theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.folder_watch.export_txt,
+                                    "TXT",
+                                )
+                                .changed();
+                                ui.add_space(8.0);
+                                changed |= theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.folder_watch.export_srt,
+                                    "SRT",
+                                )
+                                .changed();
+                                ui.add_space(8.0);
+                                changed |= theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.folder_watch.export_vtt,
+                                    "VTT",
+                                )
+                                .changed();
+                                ui.add_space(8.0);
+                                changed |= theme::styled_checkbox(
+                                    ui,
+                                    &mut settings.folder_watch.export_json,
+                                    "JSON",
+                                )
+                                .changed();
                             });
                             ui.end_row();
                         });
@@ -417,12 +440,10 @@ fn section_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
 
 pub fn separation_picker(ui: &mut Ui, mode: &mut crate::compute::Separation) -> bool {
     use crate::compute::Separation;
-    let before = *mode;
-    ui.horizontal(|ui| {
-        ui.selectable_value(mode, Separation::Fast, "Fast")
-            .on_hover_text("Label speakers and flag overlapping speech for review.");
-        ui.selectable_value(mode, Separation::Detailed, "Detailed")
-            .on_hover_text("With Separate Speakers on, isolate overlapping voices and transcribe both locally.");
-    });
-    before != *mode
+    components::segmented_control(
+        ui,
+        mode,
+        &[(Separation::Fast, "Fast"), (Separation::Detailed, "Detailed")],
+        78.0,
+    )
 }

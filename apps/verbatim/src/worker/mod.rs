@@ -877,6 +877,7 @@ fn watched_job_preserves_project_and_reports_export_collision() -> Result<()> {
     std::fs::write(&existing, "manual edits")?;
     let settings = AppSettings::default();
     let mut job = TranscriptionJobRecord::new("test".into(), input.to_string_lossy().into_owned(), &settings);
+    job.backend = crate::models::AsrBackend::WhisperCpp;
     job.model_id = "whisper-distil-large-v3".into();
     job.diarize = false;
     job.use_vad = false;
@@ -908,6 +909,7 @@ fn unicode_paths_and_device_name_titles_transcribe_and_reopen() -> Result<()> {
     std::fs::create_dir_all(&projects)?;
     let settings = AppSettings::default();
     let mut job = TranscriptionJobRecord::new("con".into(), input.to_string_lossy().into_owned(), &settings);
+    job.backend = crate::models::AsrBackend::WhisperCpp;
     job.model_id = "whisper-distil-large-v3".into();
     job.diarize = true;
     let (tx, _rx) = crossbeam_channel::unbounded();
@@ -994,7 +996,8 @@ fn tiny_and_silent_recordings_finish_cleanly() -> Result<()> {
         write_wav_16k(&input, &samples)?;
         for (diarize, vad) in [(true, true), (false, false), (false, true), (true, false)] {
             let mut job = TranscriptionJobRecord::new(name.into(), input.to_string_lossy().into_owned(), &settings);
-            job.model_id = "whisper-distil-large-v3".into();
+            job.backend = crate::models::AsrBackend::WhisperCpp;
+    job.model_id = "whisper-distil-large-v3".into();
             job.diarize = diarize;
             job.use_vad = vad;
             let (tx, _rx) = crossbeam_channel::unbounded();
@@ -1045,5 +1048,40 @@ fn regrouping_a_silent_recording_keeps_its_lines_for_review() -> Result<()> {
     assert_eq!(updated.rows.len(), 1);
     assert_eq!(updated.rows[0].text.trim(), "hello");
     assert!(updated.rows[0].needs_review);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed Parakeet TDT, Silero VAD, Nemotron 3 / Pyannote and VERBATIM_TEST_WAV"]
+fn default_parakeet_and_nemotron_end_to_end() -> Result<()> {
+    let wav = std::env::var("VERBATIM_TEST_WAV")?;
+    let dir = tempfile::tempdir()?;
+    let settings = AppSettings::default();
+    assert_eq!(settings.default_backend, crate::models::AsrBackend::ParakeetOnnx);
+    assert_eq!(settings.default_model_id, "parakeet-tdt-0.6b-v2");
+
+    let mut job = TranscriptionJobRecord::new("default_e2e".into(), wav, &settings);
+    job.diarize = true;
+    job.speaker_count = 0;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let (finished, path) = execute_transcription_job(
+        dir.path(),
+        job,
+        &settings,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        &tx,
+    )?;
+    assert_eq!(finished.status, JobStatus::Completed);
+    let loaded = Project::load(&path)?;
+    assert!(!loaded.rows.is_empty(), "Parakeet + Nemotron produced no rows");
+    assert!(
+        loaded.rows.iter().all(|r| !r.words.is_empty()),
+        "Every Parakeet row should carry word timestamps"
+    );
+
+    // Verify regrouping a Nemotron-diarized project to an explicit count works cleanly.
+    let (regrouped, _msg) = execute_recluster(loaded, 2, settings.cpu_threads, settings.use_gpu)?;
+    assert!(!regrouped.rows.is_empty(), "Regrouping dropped all rows");
     Ok(())
 }

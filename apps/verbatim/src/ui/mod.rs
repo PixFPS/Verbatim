@@ -1,4 +1,5 @@
 pub mod add_audio;
+pub mod components;
 pub mod dialogs;
 pub mod export_view;
 mod model_picker;
@@ -381,35 +382,22 @@ impl VerbatimApp {
         };
         let title = proj.title.clone();
 
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("delete_backdrop")))
-            .rect_filled(ctx.screen_rect(), 0.0, Color32::from_rgba_unmultiplied(5, 6, 11, 189));
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut confirmed = false;
-        egui::Window::new("Delete Project")
-            .order(egui::Order::Foreground)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(Vec2::new(440.0, 0.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x3a, 0x46)))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::same(22)),
-            )
-            .show(ctx, |ui| {
-                ui.label(theme::section_title(&format!("Delete “{title}”?")));
-                ui.add_space(8.0);
+        let mut cancel_clicked = false;
+        let close = components::modal_shell(
+            ctx,
+            "Delete Project",
+            &format!("Delete “{title}”?"),
+            None,
+            440.0,
+            |ui| {
                 ui.label(RichText::new(detail).color(INK));
                 ui.add_space(4.0);
                 ui.label(muted("You can restore it from the Recycle Bin."));
-                ui.add_space(16.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                components::modal_footer(ui, |ui| {
                     if ui
-                            .add(theme::danger_button("Delete").min_size(Vec2::new(96.0, 36.0)))
-                            .clicked()
+                        .add(theme::danger_button("Delete").min_size(Vec2::new(96.0, 36.0)))
+                        .clicked()
                     {
                         confirmed = true;
                     }
@@ -417,10 +405,11 @@ impl VerbatimApp {
                         .add(theme::secondary_button("Cancel").min_size(Vec2::new(86.0, 36.0)))
                         .clicked()
                     {
-                        close = true;
+                        cancel_clicked = true;
                     }
                 });
-            });
+            },
+        ) || cancel_clicked;
         if close {
             self.confirm_delete_project = None;
         } else if confirmed {
@@ -965,130 +954,147 @@ impl eframe::App for VerbatimApp {
         }
         ctx.request_repaint_after(self.next_open_check.saturating_duration_since(now));
 
-        // Consistent 1296px cap on Header & Status Bar across ALL tabs so the header never jumps!
-        let header_w = 1296.0_f32;
-        let max_content_w = if self.tab == ActiveTab::Review {
-            1296.0_f32
-        } else {
-            1296.0_f32
-        };
         let has_project = self.workbench.project.is_some();
+        let show_setup = self.tab == ActiveTab::AddAudio && self.setup.visible(&self.settings);
 
-        // Calm, workflow-ordered Top Bar: Brand Mark + Verbatim | Fixed-Width Vector Step Strip | Ghost Models & Settings
-        TopBottomPanel::top("verbatim_top_bar")
+        // Left Studio Sidebar (Linear / Descript style, 220px wide, sunken surface)
+        egui::SidePanel::left("verbatim_sidebar")
+            .resizable(false)
+            .exact_width(220.0)
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
-                    .inner_margin(Margin::symmetric(18, 12)),
+                    .fill(theme::SURFACE_SUNKEN)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ctx, |ui| {
-                theme::centered(ui, header_w, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        crate::paint::brand_mark(ui);
-                        ui.add_space(6.0);
-                        ui.label(brand_text("Verbatim"));
-                        ui.add_space(18.0);
+                // Brand header
+                ui.horizontal(|ui| {
+                    crate::paint::brand_mark(ui);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Verbatim")
+                            .font(FontId::new(21.0, FontFamily::Name(theme::BRAND_FONT.into())))
+                            .color(INK),
+                    );
+                });
 
-                        // Fixed-width vector step strip (NEVER shifts width across tabs!)
-                        egui::Frame::new()
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(3))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    let running_cnt = self
-                                        .jobs
-                                        .iter()
-                                        .filter(|j| j.status == JobStatus::Running)
-                                        .count();
-                                    let step_order = |t: ActiveTab| -> usize {
-                                        match t {
-                                            ActiveTab::AddAudio => 0,
-                                            ActiveTab::Transcribe => 1,
-                                            ActiveTab::Review => 2,
-                                            ActiveTab::Export => 3,
-                                            _ => 99,
-                                        }
-                                    };
-                                    let cur_idx = step_order(self.tab);
-                                    let steps = [
-                                        (ActiveTab::AddAudio, "1", "Add Audio", 112.0_f32),
-                                        (ActiveTab::Transcribe, "2", "Transcribe", 116.0_f32),
-                                        (ActiveTab::Review, "3", "Review", 96.0_f32),
-                                        (ActiveTab::Export, "4", "Export", 92.0_f32),
-                                    ];
-                                    for (idx, (tab, num, base_lbl, w)) in steps.iter().copied().enumerate() {
-                                        let active = self.tab == tab;
-                                        let enabled = match tab {
-                                            ActiveTab::Review | ActiveTab::Export => has_project,
-                                            _ => true,
-                                        };
-                                        let completed = has_project && cur_idx < 10 && idx < cur_idx;
-                                        let label = if tab == ActiveTab::Transcribe && running_cnt > 0 {
-                                            format!("Transcribe ({running_cnt})")
-                                        } else {
-                                            base_lbl.to_string()
-                                        };
-                                        let resp = crate::paint::step_button(
-                                            ui, num, &label, active, completed, enabled, w,
-                                        );
-                                        if enabled && resp.clicked() {
-                                            self.tab = tab;
-                                        }
-                                        if idx + 1 < steps.len() {
-                                            let (chev_rect, _) = ui.allocate_exact_size(
-                                                Vec2::new(12.0, 30.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            crate::paint::paint_chevron_right(
-                                                ui.painter(),
-                                                chev_rect.center(),
-                                                8.0,
-                                                theme::INK_4,
-                                            );
-                                        }
-                                    }
-                                });
-                            });
+                ui.add_space(18.0);
+                ui.label(
+                    RichText::new("WORKFLOW")
+                        .font(FontId::new(10.5, FontFamily::Name(theme::SEMIBOLD_FONT.into())))
+                        .color(theme::INK_3),
+                );
+                ui.add_space(6.0);
 
-                        // Calm ghost utility tabs on the far right (38px matching step strip)
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            for tab in [ActiveTab::Settings, ActiveTab::Models] {
-                                let active = self.tab == tab;
-                                let dl_cnt = self.active_downloads.len();
-                                let label = if tab == ActiveTab::Models && dl_cnt > 0 {
-                                    format!("Models ({dl_cnt})")
+                let running_cnt = self
+                    .jobs
+                    .iter()
+                    .filter(|j| j.status == JobStatus::Running)
+                    .count();
+                let dl_cnt = self.active_downloads.len();
+
+                let nav_items: [(ActiveTab, &str, bool, Option<usize>); 4] = [
+                    (ActiveTab::AddAudio, "Add Audio", true, None),
+                    (
+                        ActiveTab::Transcribe,
+                        "Transcribe",
+                        true,
+                        (running_cnt > 0).then_some(running_cnt),
+                    ),
+                    (ActiveTab::Review, "Review", has_project, None),
+                    (ActiveTab::Export, "Export", has_project, None),
+                ];
+
+                for (tab, label, enabled, badge) in nav_items {
+                    if sidebar_nav_item(ui, tab, label, self.tab == tab, enabled, badge).clicked()
+                        && enabled
+                    {
+                        self.tab = tab;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new("SYSTEM")
+                        .font(FontId::new(10.5, FontFamily::Name(theme::SEMIBOLD_FONT.into())))
+                        .color(theme::INK_3),
+                );
+                ui.add_space(6.0);
+
+                let sys_items: [(ActiveTab, &str, Option<usize>); 2] = [
+                    (ActiveTab::Models, "Models", (dl_cnt > 0).then_some(dl_cnt)),
+                    (ActiveTab::Settings, "Settings", None),
+                ];
+                for (tab, label, badge) in sys_items {
+                    if sidebar_nav_item(ui, tab, label, self.tab == tab, true, badge).clicked() {
+                        self.tab = tab;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                // Pinned bottom: Engine Status Card
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    let (model_display, hw, on_gpu) = model_picker::engine_summary(&self.settings);
+                    let model_ready = default_model_ready(&self.settings);
+                    let card_resp = egui::Frame::new()
+                        .fill(PANEL)
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if model_ready { BORDER } else { theme::WARN_BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let dot_col = if !model_ready {
+                                    theme::YELLOW
+                                } else if on_gpu {
+                                    theme::GREEN
                                 } else {
-                                    tab.label().to_string()
+                                    PURPLE
                                 };
-                                let btn = egui::Button::new(
-                                    RichText::new(label)
-                                        .font(FontId::new(
-                                            13.0,
-                                            FontFamily::Name(theme::SEMIBOLD_FONT.into()),
-                                        ))
-                                        .color(if active { theme::PURPLE } else { MUTED }),
+                                let (dot_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                                ui.painter().circle_filled(dot_r.center(), 3.5, dot_col);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&model_display)
+                                            .font(FontId::new(
+                                                12.0,
+                                                FontFamily::Name(theme::SEMIBOLD_FONT.into()),
+                                            ))
+                                            .color(INK),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(if model_ready {
+                                        hw.as_str()
+                                    } else {
+                                        "Model not installed"
+                                    })
+                                    .size(11.0)
+                                    .color(if model_ready {
+                                        theme::INK_3
+                                    } else {
+                                        theme::YELLOW
+                                    }),
                                 )
-                                .fill(if active {
-                                    theme::ACCENT_TINT_BG
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .stroke(if active {
-                                    Stroke::new(1.0_f32, theme::ACTIVE_STROKE)
-                                } else {
-                                    Stroke::NONE
-                                })
-                                .corner_radius(CornerRadius::same(9))
-                                .min_size(Vec2::new(0.0, 36.0));
-                                if ui.add(btn).clicked() {
-                                    self.tab = tab;
-                                }
-                            }
-                        });
-                    });
+                                .truncate(),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_text("Open Models");
+                    if card_resp.clicked() {
+                        self.tab = ActiveTab::Models;
+                    }
                 });
             });
 
@@ -1098,158 +1104,219 @@ impl eframe::App for VerbatimApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::ACCENT_TINT_BG)
-                        .inner_margin(Margin::symmetric(18, 8)),
+                        .inner_margin(Margin::symmetric(20, 8)),
                 )
                 .show(ctx, |ui| {
-                    theme::centered(ui, header_w, |ui| {
-                        let busy = self.busy_for_update();
-                        ui.horizontal(|ui| {
-                            let text = match &self.update_state {
-                                UpdateState::Offered => format!(
-                                    "Verbatim {} is available. You have {}.",
-                                    info.version,
-                                    env!("CARGO_PKG_VERSION")
-                                ),
-                                UpdateState::Downloading(Some(f)) => format!(
-                                    "Downloading Verbatim {}… {:.0}%",
-                                    info.version,
-                                    f * 100.0
-                                ),
-                                UpdateState::Downloading(None) => {
-                                    format!("Downloading Verbatim {}…", info.version)
-                                }
-                                UpdateState::Ready(_) => format!(
-                                    "Verbatim {} is ready. It installs when the current work finishes.",
-                                    info.version
-                                ),
-                                UpdateState::Failed(e) => format!("Update failed: {e}"),
-                                UpdateState::Installing => format!("Installing Verbatim {}…", info.version),
-                            };
-                            ui.label(RichText::new(text).color(INK));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                match &self.update_state {
-                                    UpdateState::Offered | UpdateState::Failed(_) => {
-                                        if ui.add(theme::secondary_button("Not Now")).clicked() {
-                                            self.update_available = None;
-                                            self.update_state = UpdateState::Offered;
-                                        }
-                                        if crate::update::can_self_update() {
-                                            let label = if matches!(self.update_state, UpdateState::Failed(_)) {
-                                                "Try Again"
+                    let busy = self.busy_for_update();
+                    ui.horizontal(|ui| {
+                        let text = match &self.update_state {
+                            UpdateState::Offered => format!(
+                                "Verbatim {} is available. You have {}.",
+                                info.version,
+                                env!("CARGO_PKG_VERSION")
+                            ),
+                            UpdateState::Downloading(Some(f)) => format!(
+                                "Downloading Verbatim {}… {:.0}%",
+                                info.version,
+                                f * 100.0
+                            ),
+                            UpdateState::Downloading(None) => {
+                                format!("Downloading Verbatim {}…", info.version)
+                            }
+                            UpdateState::Ready(_) => format!(
+                                "Verbatim {} is ready. It installs when the current work finishes.",
+                                info.version
+                            ),
+                            UpdateState::Failed(e) => format!("Update failed: {e}"),
+                            UpdateState::Installing => format!("Installing Verbatim {}…", info.version),
+                        };
+                        ui.label(RichText::new(text).color(INK));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            match &self.update_state {
+                                UpdateState::Offered | UpdateState::Failed(_) => {
+                                    if ui.add(theme::secondary_button("Not Now")).clicked() {
+                                        self.update_available = None;
+                                        self.update_state = UpdateState::Offered;
+                                    }
+                                    if crate::update::can_self_update() {
+                                        let label = if matches!(self.update_state, UpdateState::Failed(_)) {
+                                            "Try Again"
+                                        } else {
+                                            "Update Now"
+                                        };
+                                        if ui
+                                            .add(theme::primary_button(label))
+                                            .on_hover_text(if busy {
+                                                "Downloads now and installs when the current work finishes. Verbatim restarts on the new version."
                                             } else {
-                                                "Update Now"
-                                            };
-                                            if ui
-                                                .add(theme::primary_button(label))
-                                                .on_hover_text(if busy {
-                                                    "Downloads now and installs when the current work finishes. Verbatim restarts on the new version."
-                                                } else {
-                                                    "Downloads, installs and restarts Verbatim on the new version."
-                                                })
-                                                .clicked()
-                                            {
-                                                self.update_state = UpdateState::Downloading(None);
-                                                self.update_download_rx = Some(crate::update::spawn_download(
-                                                    info.version.clone(),
-                                                    ctx.clone(),
-                                                ));
-                                            }
-                                        } else if ui
-                                            .add(theme::primary_button("Open Release Page"))
-                                            .on_hover_text("This copy wasn't installed with the Verbatim installer, so it can't update itself.")
+                                                "Downloads, installs and restarts Verbatim on the new version."
+                                            })
                                             .clicked()
                                         {
-                                            ctx.open_url(egui::OpenUrl::new_tab(&info.url));
-                                            self.update_available = None;
+                                            self.update_state = UpdateState::Downloading(None);
+                                            self.update_download_rx = Some(crate::update::spawn_download(
+                                                info.version.clone(),
+                                                ctx.clone(),
+                                            ));
                                         }
+                                    } else if ui
+                                        .add(theme::primary_button("Open Release Page"))
+                                        .on_hover_text("This copy wasn't installed with the Verbatim installer, so it can't update itself.")
+                                        .clicked()
+                                    {
+                                        ctx.open_url(egui::OpenUrl::new_tab(&info.url));
+                                        self.update_available = None;
                                     }
-                                    UpdateState::Downloading(_) | UpdateState::Ready(_) | UpdateState::Installing => {}
                                 }
-                            });
+                                UpdateState::Downloading(_) | UpdateState::Ready(_) | UpdateState::Installing => {}
+                            }
                         });
                     });
                 });
         }
 
-        let show_setup = self.tab == ActiveTab::AddAudio && self.setup.visible(&self.settings);
-        // Bottom Status Bar (clean project breadcrumb, no legacy names or hash paths)
-        TopBottomPanel::bottom("verbatim_status_bar")
+        // Docked Bottom Studio Transport & Status Bar
+        TopBottomPanel::bottom("verbatim_studio_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
-                    .inner_margin(Margin::symmetric(18, 9)),
+                    .fill(theme::SURFACE_SUNKEN)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::symmetric(20, 8)),
             )
             .show(ctx, |ui| {
-                theme::centered(ui, max_content_w, |ui| {
-                    ui.horizontal(|ui| {
-                        let (display_status, tooltip) =
-                            if let Some(proj) = self.workbench.project.as_ref() {
-                                let clean_name = proj
-                                    .title
-                                    .split('·')
-                                    .next()
-                                    .map(|s| s.trim())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&proj.title);
-                                let full = proj
-                                    .path
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_else(|| self.status_line.clone());
-                                (format!("Project  ›  {clean_name}"), full)
-                            } else {
-                                (
-                                    ellipsize_middle(&self.status_line, 76),
-                                    self.status_line.clone(),
-                                )
-                            };
-                        ui.label(muted(display_status)).on_hover_text(tooltip);
-                        if show_setup {
-                            return;
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let model_spec =
-                                crate::models::find_spec(&self.settings.default_model_id);
-                            let model_display = model_spec
-                                .as_ref()
-                                .map(|s| s.name)
-                                .unwrap_or(self.settings.default_model_id.as_str());
-                            // No model chosen (the last one was deleted) is not ready; custom models are checked on disk.
-                            let model_ready = default_model_ready(&self.settings);
-                            if model_ready {
-                                let accel = if cfg!(feature = "vulkan")
-                                    && self.settings.use_gpu
-                                    && self.settings.default_backend
-                                        == crate::models::AsrBackend::WhisperCpp
-                                {
-                                    "Whisper.cpp · Vulkan GPU"
-                                } else {
-                                    self.settings.default_backend.label()
-                                };
-                                ui.label(muted(format!("{accel} · {model_display}")));
-                            } else {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Model Not Installed · {model_display}"
-                                    ))
-                                    .size(12.5)
-                                    .color(theme::YELLOW),
-                                );
+                ui.horizontal(|ui| {
+                    if let Some(proj) = self.workbench.project.as_ref() {
+                        let n = proj.names.len().max(1);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if crate::paint::vector_icon_button(
+                            ui,
+                            Vec2::new(30.0, 30.0),
+                            theme::CONTROL,
+                            theme::HOVER,
+                            Stroke::new(1.0_f32, theme::CONTROL_BORDER),
+                            |p, c, hov| {
+                                crate::paint::paint_prev(p, c, 9.0, if hov { INK } else { MUTED })
+                            },
+                        )
+                        .on_hover_text("Previous Voice")
+                        .clicked()
+                        {
+                            let prev = (self.workbench.active_speaker + n - 1) % n;
+                            if let Some(msg) = self.workbench.play_sample(prev, &mut self.player) {
+                                self.status_line = msg;
                             }
+                        }
+                        if crate::paint::vector_icon_button(
+                            ui,
+                            Vec2::new(30.0, 30.0),
+                            theme::CONTROL,
+                            theme::HOVER,
+                            Stroke::new(1.0_f32, theme::CONTROL_BORDER),
+                            |p, c, hov| {
+                                crate::paint::paint_stop(p, c, 9.0, if hov { INK } else { MUTED })
+                            },
+                        )
+                        .on_hover_text("Stop Playback (Space)")
+                        .clicked()
+                        {
+                            self.player.stop();
+                        }
+                        if ui
+                            .add(theme::secondary_button("Replay").min_size(Vec2::new(58.0, 30.0)))
+                            .clicked()
+                        {
+                            if let Err(e) = self.player.replay() {
+                                self.status_line = format!("Replay failed: {e}");
+                            }
+                        }
+                        if ui
+                            .add(
+                                theme::secondary_button(&format!("{:.2}x", self.player.speed))
+                                    .min_size(Vec2::new(48.0, 30.0)),
+                            )
+                            .on_hover_text("Cycle playback speed")
+                            .clicked()
+                        {
+                            let next_speed = if (self.player.speed - 1.0).abs() < 0.05 {
+                                1.25
+                            } else if (self.player.speed - 1.25).abs() < 0.05 {
+                                1.5
+                            } else if (self.player.speed - 1.5).abs() < 0.05 {
+                                0.75
+                            } else {
+                                1.0
+                            };
+                            self.player.set_speed(next_speed);
+                        }
+                        if ui
+                            .add(theme::primary_button("Next Voice").min_size(Vec2::new(92.0, 30.0)))
+                            .clicked()
+                        {
+                            let next = (self.workbench.active_speaker + 1) % n;
+                            if let Some(msg) = self.workbench.play_sample(next, &mut self.player) {
+                                self.status_line = msg;
+                            }
+                        }
+
+                        ui.add_space(10.0);
+                        // Center: Now Playing or idle hint
+                        if let Some(meta) = &self.player.last_meta {
+                            let dot = if self.player.is_playing() { "●" } else { "○" };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{dot} {}",
+                                    crate::project::format_timestamp(meta.start_secs)
+                                ))
+                                .monospace()
+                                .size(12.0)
+                                .color(if self.player.is_playing() {
+                                    theme::GREEN
+                                } else {
+                                    MUTED
+                                }),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&meta.text_preview).size(12.5).color(INK),
+                                )
+                                .truncate(),
+                            );
+                            if self.player.is_playing() {
+                                ui.ctx().request_repaint();
+                            }
+                        } else {
+                            ui.label(muted("Press Space to play selected line or ▶ beside a voice"));
+                        }
+
+                        // Right: Project breadcrumb
+                        let proj_title = self
+                            .workbench
+                            .project
+                            .as_ref()
+                            .map(|p| p.title.clone())
+                            .unwrap_or_default();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("Project  ›  {proj_title}"))
+                                    .size(12.0)
+                                    .color(theme::INK_3),
+                            );
                         });
-                    });
+                    } else {
+                        ui.label(muted(ellipsize_middle(&self.status_line, 90)))
+                            .on_hover_text(&self.status_line);
+                    }
                 });
             });
 
-        // Main Content Area (consistent 16px top/bottom breathing room across ALL tabs)
+        // Full-Bleed Studio Workspace
         CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(Margin::symmetric(18, 16)),
+                    .inner_margin(Margin::symmetric(24, 20)),
             )
-            .show(ctx, |ui| {
-                theme::centered(ui, max_content_w, |ui| match self.tab {
+            .show(ctx, |ui| match self.tab {
                 ActiveTab::AddAudio if show_setup => {
                     match self.setup.show(ui, &self.settings, &self.active_downloads) {
                         SetupAction::None => {}
@@ -1273,6 +1340,7 @@ impl eframe::App for VerbatimApp {
                         &self.settings,
                         last_title.as_deref(),
                         last_path.as_ref(),
+                        &self.jobs,
                         &mut self.recorder_view,
                         &mut self.recorder,
                     ) {
@@ -1463,7 +1531,6 @@ impl eframe::App for VerbatimApp {
                     }
                 }
             });
-            });
 
         // Drag-and-drop visual overlay
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -1577,6 +1644,86 @@ impl eframe::App for VerbatimApp {
         self.settings.playback_speed = self.player.speed;
         let _ = self.storage.save_settings(&self.settings);
     }
+}
+
+fn sidebar_nav_item(
+    ui: &mut egui::Ui,
+    tab: ActiveTab,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    badge: Option<usize>,
+) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::click());
+    let p = ui.painter();
+    let hovered = enabled && resp.hovered();
+
+    let (fill, stroke) = if active {
+        (theme::ACCENT_TINT_BG, Stroke::new(1.0_f32, theme::ACTIVE_STROKE))
+    } else if hovered {
+        (theme::HOVER, Stroke::NONE)
+    } else {
+        (Color32::TRANSPARENT, Stroke::NONE)
+    };
+    p.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+
+    if active {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top() + 7.0),
+            Vec2::new(3.0, rect.height() - 14.0),
+        );
+        p.rect_filled(bar, 1.5, PURPLE);
+    }
+
+    let icon_col = if active {
+        PURPLE
+    } else if enabled {
+        MUTED
+    } else {
+        theme::INK_4
+    };
+    let icon_c = egui::pos2(rect.left() + 18.0, rect.center().y);
+    match tab {
+        ActiveTab::AddAudio => crate::paint::paint_nav_plus(p, icon_c, 13.0, icon_col),
+        ActiveTab::Transcribe => crate::paint::paint_nav_queue(p, icon_c, 13.0, icon_col),
+        ActiveTab::Review => crate::paint::paint_nav_review(p, icon_c, 13.0, icon_col),
+        ActiveTab::Export => crate::paint::paint_nav_export(p, icon_c, 13.0, icon_col),
+        ActiveTab::Models => crate::paint::paint_nav_models(p, icon_c, 13.0, icon_col),
+        ActiveTab::Settings => crate::paint::paint_nav_settings(p, icon_c, 13.0, icon_col),
+    }
+
+    let text_col = if active {
+        INK
+    } else if enabled {
+        MUTED
+    } else {
+        theme::INK_4
+    };
+    p.text(
+        egui::pos2(rect.left() + 34.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(13.5, FontFamily::Name(theme::SEMIBOLD_FONT.into())),
+        text_col,
+    );
+
+    if let Some(count) = badge {
+        let badge_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 16.0, rect.center().y),
+            Vec2::new(22.0, 18.0),
+        );
+        p.rect_filled(badge_rect, 6.0, theme::PRIMARY_BG);
+        p.text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            count.to_string(),
+            FontId::monospace(11.0),
+            Color32::WHITE,
+        );
+    }
+
+    resp
 }
 
 fn ellipsize_middle(s: &str, max_chars: usize) -> String {

@@ -2,9 +2,10 @@ use crate::audio::player::AudioPlayer;
 use crate::project::{format_timestamp, EditAction, Project};
 use crate::theme::{
     self, muted, panel_frame, primary_button, sample_button, secondary_button, section_title,
-    semibold, speaker_color, status_badge, BORDER, CONTROL, GREEN, INK, MUTED, PANEL, PANEL_ALT,
-    PURPLE, ROW_SELECTED, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
+    semibold, speaker_color, status_badge, ACCENT_TINT_BG, BORDER, CONTROL, GREEN, INK, MUTED,
+    PANEL, PURPLE, ROW_SELECTED, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
 };
+use crate::ui::components;
 use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Id, Key, Layout, Margin, RichText,
     ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
@@ -605,8 +606,7 @@ impl WorkbenchState {
             return self.show_empty_state(ui);
         }
 
-        // Two-pane dark-mode workbench with 10px top margin matching Add Audio & Export
-        ui.add_space(10.0);
+        // Full-bleed studio workbench
         // Default-select first row if nothing is selected so contextual actions feel alive on open
         if self.selected_rows.is_empty() {
             if let Some(p) = &self.project {
@@ -618,10 +618,10 @@ impl WorkbenchState {
             }
         }
 
-        // Two equal-height rounded cards (exact same geometry as Export 9.2/10 — flush bottoms & 42px right margin!)
+        // Two equal-height rounded cards with fluid workspace split
         let avail = ui.available_size();
-        let pane_h = (avail.y - 12.0).max(320.0);
-        let left_w = (avail.x * 0.30).clamp(350.0, 396.0);
+        let pane_h = (avail.y - 10.0).max(320.0);
+        let left_w = (avail.x * 0.27).clamp(320.0, 380.0);
         let right_w = (avail.x - left_w - 16.0).max(400.0);
 
         ui.horizontal_top(|ui| {
@@ -664,29 +664,23 @@ impl WorkbenchState {
 
     fn show_empty_state(&self, ui: &mut Ui) -> WorkbenchAction {
         let mut action = WorkbenchAction::None;
-        let avail = ui.available_size();
-        ui.allocate_ui_with_layout(avail, Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
-            panel_frame().inner_margin(Margin::same(32)).show(ui, |ui| {
-                ui.set_max_width(480.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(section_title("No Project Open"));
-                    ui.add_space(8.0);
-                    ui.label(muted(
-                        "Drop an audio or video file anywhere in this window, start a new transcription, or open an existing Verbatim or VoiceDesk (.vdesk) project.",
-                    ));
-                    ui.add_space(18.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(40.0);
-                        if ui.add(primary_button("New Recording")).clicked() {
-                            action = WorkbenchAction::OpenNewRecording;
-                        }
-                        if ui.add(secondary_button("Open Project")).clicked() {
-                            action = WorkbenchAction::OpenProjectDialog;
-                        }
-                    });
+        components::empty_state(
+            ui,
+            "No Project Open",
+            "Drop an audio or video file anywhere in this window, start a new transcription, or open an existing Verbatim or VoiceDesk (.vdesk) project.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    let pad = ((ui.available_width() - 252.0) * 0.5).max(0.0);
+                    ui.add_space(pad);
+                    if ui.add(primary_button("New Recording")).clicked() {
+                        action = WorkbenchAction::OpenNewRecording;
+                    }
+                    if ui.add(secondary_button("Open Project")).clicked() {
+                        action = WorkbenchAction::OpenProjectDialog;
+                    }
                 });
-            });
-        });
+            },
+        );
         action
     }
 
@@ -701,19 +695,19 @@ impl WorkbenchState {
             (p.named_speaker_count(), p.names.len())
         };
 
-        // Header (Change Count + Add Voice placed right beside what they change)
+        // Header (Count + + Voice placed right beside what they change)
         ui.horizontal(|ui| {
             ui.label(section_title("Speakers"));
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("{named} / {total}"))
+                RichText::new(format!("{named}/{total}"))
                     .monospace()
-                    .size(12.5)
+                    .size(12.0)
                     .color(MUTED),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(secondary_button("Add Voice").min_size(Vec2::new(0.0, 28.0)))
+                    .add(secondary_button("+ Voice").min_size(Vec2::new(0.0, 28.0)))
                     .on_hover_text("Add an extra speaker slot manually")
                     .clicked()
                 {
@@ -724,7 +718,7 @@ impl WorkbenchState {
                     self.save_project();
                 }
                 if ui
-                    .add(secondary_button("Change Count").min_size(Vec2::new(0.0, 28.0)))
+                    .add(secondary_button("Count").min_size(Vec2::new(0.0, 28.0)))
                     .on_hover_text("Separate speakers again with a different number of voices. Rebuilds every line from the original transcript, replacing your edits.")
                     .clicked()
                 {
@@ -738,8 +732,8 @@ impl WorkbenchState {
         ));
         ui.add_space(8.0);
 
-        // Scrollable speaker list (compact transport frees ~70px for more visible voices)
-        let list_height = (ui.available_height() - 148.0).max(140.0);
+        // Scrollable speaker list (transport moved to docked studio bar — full height for speakers!)
+        let list_height = (ui.available_height() - 8.0).max(160.0);
         let mut trigger_sample: Option<usize> = None;
         let mut trigger_filter_only: Option<usize> = None;
         let mut trigger_next_after: Option<usize> = None;
@@ -972,131 +966,6 @@ impl WorkbenchState {
             }
         }
 
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // Compact single transport row with crisp vector icons + Next Voice primary
-        let n = self.project.as_ref().map(|p| p.names.len()).unwrap_or(1).max(1);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if crate::paint::vector_icon_button(
-                ui,
-                Vec2::new(34.0, 34.0),
-                CONTROL,
-                theme::HOVER,
-                Stroke::new(1.0_f32, theme::CONTROL_BORDER),
-                |p, c, hov| crate::paint::paint_prev(p, c, 10.0, if hov { INK } else { MUTED }),
-            )
-            .on_hover_text("Previous Voice")
-            .clicked()
-            {
-                let prev = (self.active_speaker + n - 1) % n;
-                if let Some(msg) = self.play_sample(prev, player) {
-                    out_action = Some(WorkbenchAction::StatusMessage(msg));
-                }
-            }
-            if crate::paint::vector_icon_button(
-                ui,
-                Vec2::new(34.0, 34.0),
-                CONTROL,
-                theme::HOVER,
-                Stroke::new(1.0_f32, theme::CONTROL_BORDER),
-                |p, c, hov| crate::paint::paint_stop(p, c, 10.0, if hov { INK } else { MUTED }),
-            )
-            .on_hover_text("Stop Playback")
-            .clicked()
-            {
-                player.stop();
-            }
-            if ui
-                .add(secondary_button("Replay").min_size(Vec2::new(62.0, 34.0)))
-                .clicked()
-            {
-                if let Err(e) = player.replay() {
-                    out_action = Some(WorkbenchAction::StatusMessage(format!("Replay failed: {e}")));
-                }
-            }
-            if ui
-                .add(
-                    secondary_button(&format!("{:.2}x", player.speed))
-                        .min_size(Vec2::new(52.0, 34.0)),
-                )
-                .on_hover_text("Cycle playback speed")
-                .clicked()
-            {
-                let next_speed = if (player.speed - 1.0).abs() < 0.05 {
-                    1.25
-                } else if (player.speed - 1.25).abs() < 0.05 {
-                    1.5
-                } else if (player.speed - 1.5).abs() < 0.05 {
-                    0.75
-                } else {
-                    1.0
-                };
-                player.set_speed(next_speed);
-            }
-            let rem = ui.available_width().max(96.0);
-            if ui
-                .add(primary_button("Next Voice").min_size(Vec2::new(rem, 34.0)))
-                .clicked()
-            {
-                let next = (self.active_speaker + 1) % n;
-                if let Some(msg) = self.play_sample(next, player) {
-                    out_action = Some(WorkbenchAction::StatusMessage(msg));
-                }
-            }
-        });
-
-        ui.add_space(6.0);
-
-        // Compact 1-line Now Playing strip (borderless when idle so it doesn't look like an input!)
-        let is_active_playback = player.last_meta.is_some();
-        egui::Frame::new()
-            .fill(if is_active_playback {
-                theme::SURFACE_SUNKEN
-            } else {
-                Color32::TRANSPARENT
-            })
-            .stroke(if is_active_playback {
-                Stroke::new(1.0_f32, BORDER)
-            } else {
-                Stroke::NONE
-            })
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(if is_active_playback { 10 } else { 2 }, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if let Some(meta) = &player.last_meta {
-                    ui.horizontal(|ui| {
-                        let dot = if player.is_playing() { "●" } else { "○" };
-                        ui.label(
-                            RichText::new(format!("{dot} {}", format_timestamp(meta.start_secs)))
-                                .monospace()
-                                .size(12.0)
-                                .color(if player.is_playing() { GREEN } else { MUTED }),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&meta.text_preview).size(12.5).color(INK),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    if player.is_playing() {
-                        ui.add_space(3.0);
-                        ui.add(
-                            egui::ProgressBar::new(player.progress())
-                                .desired_height(2.0)
-                                .fill(PURPLE),
-                        );
-                        ui.ctx().request_repaint();
-                    }
-                } else {
-                    ui.label(muted("Click ▶ beside a voice or press Space on a line."));
-                }
-            });
-
         out_action
     }
 
@@ -1130,23 +999,20 @@ impl WorkbenchState {
                         .color(if self.save_ok { MUTED } else { theme::RED }),
                 );
             }
-            if let Some(model) = &model_badge {
-                status_badge(ui, model, PURPLE, Color32::from_rgb(0x28, 0x20, 0x3b));
-            }
             if let Some(lang) = &lang_badge {
                 status_badge(ui, &lang.to_uppercase(), MUTED, CONTROL);
             }
+            let _ = &model_badge;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let small = |b: egui::Button<'static>| b.min_size(Vec2::new(0.0, 28.0));
                 if ui
-                    .add(small(theme::danger_button("Delete")))
+                    .add(components::ghost_button("Delete", theme::RED))
                     .on_hover_text("Move this project to the Recycle Bin")
                     .clicked()
                 {
                     out_action = Some(WorkbenchAction::DeleteProject);
                 }
                 if ui
-                    .add(small(secondary_button("Close")))
+                    .add(components::ghost_button("Close", MUTED))
                     .on_hover_text("Save and close this project")
                     .clicked()
                 {

@@ -42,6 +42,20 @@ pub const WARN_BORDER: Color32 = Color32::from_rgb(0x6e, 0x56, 0x22);
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x7f, 0x8e);
 pub const RED_BG: Color32 = Color32::from_rgb(0x3e, 0x22, 0x2d);
 pub const SAMPLE_BG: Color32 = Color32::from_rgb(0x18, 0x33, 0x30);
+pub const SAMPLE_BORDER: Color32 = Color32::from_rgb(0x25, 0x4d, 0x48);
+pub const DANGER_BORDER: Color32 = Color32::from_rgb(0x6b, 0x33, 0x44);
+pub fn backdrop() -> Color32 {
+    Color32::from_rgba_unmultiplied(5, 6, 11, 189)
+}
+pub const MODAL_BORDER: Color32 = Color32::from_rgb(0x39, 0x3a, 0x46);
+pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4b, 0x4d, 0x5f);
+pub const WAVEFORM_IDLE: Color32 = Color32::from_rgb(0x3a, 0x3b, 0x4c);
+
+pub const FOCUSED_MAX_W: f32 = 1180.0;
+pub const WORKSPACE_MAX_W: f32 = 1680.0;
+pub const CONTROL_H: f32 = 34.0;
+pub const COMPACT_H: f32 = 28.0;
+pub const SECTION_GAP: f32 = 16.0;
 
 pub const PANEL_RADIUS: u8 = 14;
 pub const CONTROL_RADIUS: u8 = 9;
@@ -295,7 +309,7 @@ pub fn styled_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> eg
         } else if hovered {
             (HOVER, Stroke::new(1.0_f32, PURPLE))
         } else {
-            (CONTROL, Stroke::new(1.0_f32, Color32::from_rgb(0x4b, 0x4d, 0x5f)))
+            (CONTROL, Stroke::new(1.0_f32, CHECKBOX_BORDER))
         };
         ui.painter().rect(rect, 5.0, fill, stroke, egui::StrokeKind::Inside);
         if *checked {
@@ -387,7 +401,7 @@ pub fn sample_button(text: &str) -> egui::Button<'_> {
             .color(GREEN),
     )
     .fill(SAMPLE_BG)
-    .stroke(Stroke::new(1.0, Color32::from_rgb(0x25, 0x4d, 0x48)))
+    .stroke(Stroke::new(1.0, SAMPLE_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 32.0))
 }
@@ -399,7 +413,7 @@ pub fn danger_button(text: &str) -> egui::Button<'_> {
             .color(RED),
     )
     .fill(RED_BG)
-    .stroke(Stroke::new(1.0, Color32::from_rgb(0x6b, 0x33, 0x44)))
+    .stroke(Stroke::new(1.0, DANGER_BORDER))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 34.0))
 }

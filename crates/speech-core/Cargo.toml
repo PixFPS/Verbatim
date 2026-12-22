@@ -27,4 +27,4 @@ ring.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-ort = { workspace = true, features = ["directml"] }
+ort = { workspace = true, features = ["cuda", "directml"] }

@@ -1,3 +1,5 @@
+pub mod nemotron;
+
 use crate::features::{build_mel_filterbank, compute_kaldi_fbank_80, dot, l2_normalize};
 use crate::models::{create_ort_session, resolve_diarization_models};
 use crate::types::{TranscriptRow, WordTiming};
@@ -51,7 +53,7 @@ pub struct DiarizeCache {
 /// Returns both the clustered speaker spans and a reusable `DiarizeCache` for instant re-clustering!
 pub fn diarize_audio<F>(
     audio_16k: &[f32],
-    num_speakers: usize, // 0 = auto-detect via cosine threshold
+    num_speakers: usize, // 0 = auto-detect via Nemotron 3 Diarization (if installed) or cosine threshold
     threads: usize,
     gpu: bool,
     cancel: Arc<AtomicBool>,
@@ -60,6 +62,36 @@ pub fn diarize_audio<F>(
 where
     F: FnMut(f32, &str),
 {
+    if num_speakers == 0 {
+        if let Some(nemotron_dir) = nemotron::resolve_nemotron_dir() {
+            let spans = nemotron::diarize_nemotron(
+                audio_16k,
+                &nemotron_dir,
+                threads,
+                gpu,
+                cancel,
+                &mut on_progress,
+            )?;
+            let empty_cache = DiarizeCache {
+                num_chunks: 0,
+                num_frames: 0,
+                num_local_speakers: 0,
+                window_size: 160_000,
+                window_shift: 24_000,
+                receptive_field_size: 721,
+                receptive_field_shift: 270,
+                sample_rate: 16000,
+                audio_len: audio_16k.len(),
+                has_last_chunk: false,
+                labels_flat: Vec::new(),
+                speakers_per_frame: Vec::new(),
+                chunk_speaker_pairs: Vec::new(),
+                embeddings: Vec::new(),
+            };
+            return Ok((spans, empty_cache));
+        }
+    }
+
     let (seg_path, emb_path) = resolve_diarization_models().ok_or_else(|| {
         anyhow!(
             "Speaker diarization models not found. {}.",
@@ -67,8 +99,15 @@ where
         )
     })?;
 
+    let timing = std::env::var_os("COMMS_TIMING").is_some();
+    let t_d0 = std::time::Instant::now();
     on_progress(0.02, "Loading Pyannote segmentation model...");
-    let mut seg_session = create_ort_session(&seg_path, threads, gpu)?;
+    // Pyannote Segmentation 3.0 is a 6 MB BiLSTM model; DirectML pays ~1.9s shader-compile
+    // overhead and executes recurrent layers slowly compared to multi-threaded CPU.
+    let seg_threads = crate::compute::max_threads().min(16).max(threads);
+    let mut seg_session = create_ort_session(&seg_path, seg_threads, false)?;
+    let t_seg_load = t_d0.elapsed();
+    let t_seg0 = std::time::Instant::now();
 
     let (sample_rate, window_size, window_shift, receptive_field_size, receptive_field_shift, num_local_speakers, powerset_max_classes, num_classes) = {
         let meta = seg_session.metadata()?;
@@ -197,31 +236,27 @@ where
         return Err(NoSpeech.into());
     }
 
-    // Extract speaker embeddings via WeSpeaker ResNet34-LM (`voice.onnx`)
+    let t_seg_run = t_seg0.elapsed();
+    let t_emb_load0 = std::time::Instant::now();
+    // Extract speaker embeddings via WeSpeaker ResNet34-LM (`voice.onnx`).
+    // Run exact-length (batch=1, zero padding) inference in parallel across CPU workers
+    // so embeddings are 100% bit-faithful with no padding distortion while saturating all cores.
     on_progress(0.48, "Loading speaker embedding model...");
-    let mut emb_session = create_ort_session(&emb_path, threads, gpu)?;
+    let t_emb_load = t_emb_load0.elapsed();
+    let t_emb_run0 = std::time::Instant::now();
 
     let mel_fb = build_mel_filterbank(80, 512, sample_rate as f32, 20.0, 7600.0);
     let mut fft_planner = FftPlanner::<f32>::new();
     let fft = fft_planner.plan_fft_forward(512);
 
-    let mut chunk_speaker_pairs = Vec::new();
-    let mut embeddings: Vec<Vec<f32>> = Vec::new();
-
+    // Collect all active (chunk, local_speaker) audio segments first.
+    let mut work_items: Vec<(usize, usize, Vec<f32>)> = Vec::new();
     for ci in 0..num_chunks {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("Diarization canceled"));
         }
-        if ci % 4 == 0 {
-            let pct = 0.50 + 0.42 * (ci as f32 / num_chunks.max(1) as f32);
-            on_progress(
-                pct,
-                &format!("Extracting voice prints ({}/{})...", ci + 1, num_chunks),
-            );
-        }
         let sample_offset = ci * window_shift;
         for si in 0..num_local_speakers {
-            // Collect non-overlapping (or active) frames for local speaker `si`
             let mut active_count = 0usize;
             let mut active_mask = vec![false; num_frames];
             for fi in 0..num_frames {
@@ -233,7 +268,6 @@ where
                     active_count += 1;
                 }
             }
-            // Fallback to including overlap frames if clean frames were too few
             if active_count < 10 {
                 active_count = 0;
                 for fi in 0..num_frames {
@@ -268,21 +302,57 @@ where
                 }
             }
 
-            if seg_audio.len() < 3200 {
-                continue;
+            if seg_audio.len() >= 3200 {
+                work_items.push((ci, si, seg_audio));
             }
-            let fbank = compute_kaldi_fbank_80(&seg_audio, &mel_fb, &fft);
-            let t_frames = fbank.nrows();
-            if t_frames < 10 {
-                continue;
-            }
-            let input_3d = fbank.insert_axis(ndarray::Axis(0)); // (1, T, 80)
-            let out = emb_session.run(ort::inputs![TensorRef::from_array_view(&input_3d)?])?;
-            let (_, emb_slice) = out[0].try_extract_tensor::<f32>()?;
-            let mut emb = emb_slice.to_vec();
-            l2_normalize(&mut emb);
+        }
+    }
 
-            chunk_speaker_pairs.push((ci, si));
+    let total_items = work_items.len();
+    let max_cores = crate::compute::max_threads();
+    let n_workers = (max_cores / 2).clamp(1, 8).min(total_items.max(1));
+    let threads_per_worker = (max_cores / n_workers).clamp(1, 4);
+
+    let results: Vec<Result<Vec<((usize, usize), Vec<f32>)>>> = std::thread::scope(|s| {
+        if work_items.is_empty() {
+            return Vec::new();
+        }
+        let chunk_sz = work_items.len().div_ceil(n_workers);
+        let mut handles = Vec::new();
+        for slice in work_items.chunks(chunk_sz) {
+            let mel_ref = &mel_fb;
+            let fft_ref = &fft;
+            let emb_path_ref = &emb_path;
+            let cancel_ref = &cancel;
+            handles.push(s.spawn(move || -> Result<Vec<((usize, usize), Vec<f32>)>> {
+                let mut session = create_ort_session(emb_path_ref, threads_per_worker, false)?;
+                let mut local = Vec::with_capacity(slice.len());
+                for (ci, si, seg_audio) in slice {
+                    if cancel_ref.load(Ordering::Relaxed) {
+                        return Err(anyhow!("Diarization canceled"));
+                    }
+                    let fbank = compute_kaldi_fbank_80(seg_audio, mel_ref, fft_ref);
+                    if fbank.nrows() < 10 {
+                        continue;
+                    }
+                    let input_3d = fbank.insert_axis(ndarray::Axis(0)); // (1, T, 80) exact length
+                    let out = session.run(ort::inputs![TensorRef::from_array_view(&input_3d)?])?;
+                    let (_, emb_slice) = out[0].try_extract_tensor::<f32>()?;
+                    let mut emb = emb_slice.to_vec();
+                    l2_normalize(&mut emb);
+                    local.push(((*ci, *si), emb));
+                }
+                Ok(local)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let mut chunk_speaker_pairs = Vec::with_capacity(total_items);
+    let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(total_items);
+    for res in results {
+        for (pair, emb) in res? {
+            chunk_speaker_pairs.push(pair);
             embeddings.push(emb);
         }
     }
@@ -304,8 +374,21 @@ where
         embeddings,
     };
 
+    let t_emb_run = t_emb_run0.elapsed();
+    let t_clust0 = std::time::Instant::now();
     on_progress(0.94, "Clustering speakers...");
     let spans = cluster_from_cache(&cache, num_speakers, DEFAULT_VOICE_DISTANCE)?;
+    if timing {
+        eprintln!(
+            "[TIMING] diarize: seg_load={:.3}s seg_run={:.3}s emb_load={:.3}s emb_run={:.3}s (n_emb={}) cluster={:.3}s",
+            t_seg_load.as_secs_f64(),
+            t_seg_run.as_secs_f64(),
+            t_emb_load.as_secs_f64(),
+            t_emb_run.as_secs_f64(),
+            cache.embeddings.len(),
+            t_clust0.elapsed().as_secs_f64(),
+        );
+    }
     on_progress(1.0, "Voice identification complete");
     Ok((spans, cache))
 }

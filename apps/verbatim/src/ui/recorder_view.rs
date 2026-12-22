@@ -1,10 +1,11 @@
 use crate::audio::recorder::{list_input_devices, AudioInputDevice, LiveRecorder};
 use crate::project::format_timestamp;
 use crate::theme::{
-    danger_button, muted, panel_frame, primary_button, secondary_button, section_title, semibold,
-    status_badge, BORDER, GREEN, GREEN_BG, INK, MUTED, PURPLE, RED, RED_BG,
+    self, danger_button, muted, panel_frame, primary_button, secondary_button, section_title,
+    semibold, status_badge, BORDER, GREEN, GREEN_BG, INK, MUTED, PURPLE, RED, RED_BG,
+    SURFACE_SUNKEN, WAVEFORM_IDLE, YELLOW, YELLOW_BG,
 };
-use egui::{Color32, CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
+use egui::{CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -63,7 +64,7 @@ impl RecorderViewState {
             if recorder.active {
                 let paused = recorder.paused.load(Ordering::Relaxed);
                 if paused {
-                    status_badge(ui, "Paused", Color32::from_rgb(0xff, 0xda, 0x54), Color32::from_rgb(0x40, 0x36, 0x16));
+                    status_badge(ui, "Paused", YELLOW, YELLOW_BG);
                 } else {
                     status_badge(ui, "● Recording", RED, RED_BG);
                 }
@@ -113,9 +114,9 @@ impl RecorderViewState {
         ui.add_space(10.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.live_transcribe, "Live Streaming Preview");
+            theme::styled_checkbox(ui, &mut self.live_transcribe, "Live Streaming Preview");
             ui.add_space(14.0);
-            ui.checkbox(&mut self.diarize_on_finish, "Identify Speakers on Finish");
+            theme::styled_checkbox(ui, &mut self.diarize_on_finish, "Identify Speakers on Finish");
             if self.diarize_on_finish {
                 ui.add_space(6.0);
                 ui.label(muted("Speakers (0 = Auto)"));
@@ -127,7 +128,7 @@ impl RecorderViewState {
 
         // Live Waveform Visualizer Card
         egui::Frame::new()
-            .fill(Color32::from_rgb(0x13, 0x14, 0x1a))
+            .fill(SURFACE_SUNKEN)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16))
@@ -163,7 +164,7 @@ impl RecorderViewState {
                         } else if p > 0.2 {
                             PURPLE
                         } else {
-                            Color32::from_rgb(0x3a, 0x3b, 0x4c)
+                            WAVEFORM_IDLE
                         };
                         painter.rect_filled(bar, 2.0, color);
                     }
@@ -256,7 +257,7 @@ impl RecorderViewState {
         ui.label(semibold("Live Transcript Preview"));
         ui.add_space(6.0);
         egui::Frame::new()
-            .fill(Color32::from_rgb(0x13, 0x14, 0x1a))
+            .fill(SURFACE_SUNKEN)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(14))

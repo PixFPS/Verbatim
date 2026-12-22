@@ -32,34 +32,76 @@ pub struct Session {
     gpu: bool,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum GpuBackend {
+    Cuda,
+    DirectMl,
+    Cpu,
+}
+
 impl Session {
-    fn open(path: &Path, threads: usize, gpu: bool) -> Result<OrtSession> {
+    #[cfg(windows)]
+    fn open_with(path: &Path, threads: usize, backend: GpuBackend) -> Result<OrtSession> {
         let builder = OrtSession::builder(environment()?)?
             .with_intra_threads(threads)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .with_intra_op_spinning(false)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        #[cfg(windows)]
-        let builder = if gpu {
-            use ort::ep::{directml::PerformancePreference, DirectML};
-            let provider = DirectML::default()
-                .with_performance_preference(PerformancePreference::HighPerformance)
-                .build()
-                .error_on_failure();
-            builder
-                .with_parallel_execution(false)
-                .map_err(|e| anyhow::anyhow!("{e}"))?
-                .with_memory_pattern(false)
-                .map_err(|e| anyhow::anyhow!("{e}"))?
-                .with_execution_providers([provider])
-                .map_err(|e| anyhow::anyhow!("{e}"))?
-        } else {
-            builder
+        let mut builder = match backend {
+            GpuBackend::Cuda => {
+                use ort::ep::CUDA;
+                let provider = CUDA::default().build().error_on_failure();
+                builder
+                    .with_execution_providers([provider])
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            }
+            GpuBackend::DirectMl => {
+                use ort::ep::{directml::PerformancePreference, DirectML};
+                let provider = DirectML::default()
+                    .with_performance_preference(PerformancePreference::HighPerformance)
+                    .build()
+                    .error_on_failure();
+                builder
+                    .with_parallel_execution(false)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .with_memory_pattern(false)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .with_execution_providers([provider])
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            }
+            GpuBackend::Cpu => builder,
         };
-        let mut builder = builder;
         builder
             .commit_from_file(path)
             .with_context(|| format!("Loading {}", path.display()))
+    }
+
+    fn open(path: &Path, threads: usize, gpu: bool) -> Result<OrtSession> {
+        #[cfg(windows)]
+        {
+            if !gpu {
+                return Self::open_with(path, threads, GpuBackend::Cpu);
+            }
+            // Prefer CUDA on NVIDIA GPUs (avoids DirectML's Reshape bugs and is faster),
+            // then fall back to DirectML (AMD/Intel), then CPU.
+            if let Ok(sess) = Self::open_with(path, threads, GpuBackend::Cuda) {
+                return Ok(sess);
+            }
+            Self::open_with(path, threads, GpuBackend::DirectMl)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = gpu;
+            let mut builder = OrtSession::builder(environment()?)?
+                .with_intra_threads(threads)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .with_intra_op_spinning(false)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            builder
+                .commit_from_file(path)
+                .with_context(|| format!("Loading {}", path.display()))
+        }
     }
 
     pub fn new(path: &Path, threads: usize, gpu: bool) -> Result<Self> {
@@ -147,8 +189,34 @@ impl Session {
 
 fn environment() -> Result<&'static ort::environment::Environment> {
     static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if let Some(env) = ENV.get() {
         return Ok(env);
+    }
+    let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = ENV.get() {
+        return Ok(env);
+    }
+    // On Windows, if Ollama's bundled CUDA 13 runtime is installed, add it to PATH so
+    // onnxruntime_providers_cuda.dll finds cublas64_13.dll / cublasLt64_13.dll automatically.
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let cuda13 = PathBuf::from(local).join(r"Programs\Ollama\lib\ollama\cuda_v13");
+        if cuda13.is_dir() {
+            let cuda13_lower = cuda13.to_string_lossy().to_ascii_lowercase();
+            let cur = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = std::env::split_paths(&cur).collect::<Vec<_>>();
+            if !paths
+                .iter()
+                .any(|p| p.to_string_lossy().to_ascii_lowercase().trim_end_matches('\\') == cuda13_lower)
+            {
+                paths.insert(0, cuda13);
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    // Safety: serialized by INIT_LOCK before ONNX Runtime spawns provider threads.
+                    unsafe { std::env::set_var("PATH", joined) };
+                }
+            }
+        }
     }
     let env = ort::init()
         .with_name(env!("CARGO_PKG_NAME"))

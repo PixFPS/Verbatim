@@ -1,11 +1,12 @@
 use crate::project::format_timestamp;
 use crate::storage::{JobStatus, TranscriptionJobRecord};
 use crate::theme::{
-    self, danger_button, muted, panel_frame, primary_button, secondary_button, section_title,
-    semibold, status_badge, BORDER, CONTROL, GREEN, GREEN_BG, INK, MUTED, PANEL, PANEL_ALT, PURPLE,
-    RED, RED_BG, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
+    self, danger_button, muted, secondary_button, semibold, status_badge, ACCENT_TINT_BG, BORDER,
+    CONTROL, GREEN, GREEN_BG, INK, MUTED, PANEL, PANEL_ALT, PURPLE, RED, RED_BG, TABLE_HEADER,
+    TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
 };
-use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Stroke, Ui, Vec2};
+use crate::ui::components;
+use egui::{Align, CornerRadius, FontFamily, FontId, Layout, RichText, Stroke, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
 
@@ -26,61 +27,42 @@ pub fn show_queue_view(
 ) -> QueueAction {
     let mut action = QueueAction::None;
 
-    panel_frame().show(ui, |ui| {
-        ui.set_min_height(ui.available_height() - 4.0);
-
-        // Toolbar (matches "2. Transcribe", no duplicated Import URL / Open Project / VoiceDesk chips)
-        ui.horizontal(|ui| {
-            ui.label(section_title("Transcription Queue"));
-            ui.add_space(8.0);
-            let running = jobs.iter().filter(|j| j.status == JobStatus::Running).count();
-            if running > 0 {
-                status_badge(
-                    ui,
-                    &format!("{running} Running"),
-                    PURPLE,
-                    Color32::from_rgb(0x28, 0x20, 0x3b),
-                );
+    let running = jobs.iter().filter(|j| j.status == JobStatus::Running).count();
+    components::page_header(
+        ui,
+        "Transcribe",
+        Some("Active and completed transcription jobs. All jobs run asynchronously with safe cancellation."),
+        |ui| {
+            if ui.add(secondary_button("Add Audio")).clicked() {
+                action = QueueAction::OpenNewRecording;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(secondary_button("Add Audio")).clicked() {
+            if running > 0 {
+                status_badge(ui, &format!("{running} Running"), PURPLE, ACCENT_TINT_BG);
+            }
+        },
+    );
+
+    if jobs.is_empty() {
+        components::empty_state(
+            ui,
+            "No Transcriptions Yet",
+            "Import an audio or video file, paste a URL, or switch to Record to capture your microphone or desktop audio.",
+            |ui| {
+                if ui.add(theme::primary_button("Add Audio")).clicked() {
                     action = QueueAction::OpenNewRecording;
                 }
-            });
-        });
+            },
+        );
+        return action;
+    }
 
-        ui.add_space(4.0);
-        ui.label(muted(
-            "Active and completed transcription jobs. All jobs run asynchronously with safe cancellation.",
-        ));
-
-        ui.add_space(12.0);
-
-        if jobs.is_empty() {
-            let avail = ui.available_size();
-            ui.allocate_ui_with_layout(
-                avail,
-                Layout::centered_and_justified(egui::Direction::TopDown),
-                |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(semibold("No Transcriptions Yet").color(INK));
-                        ui.add_space(6.0);
-                        ui.label(muted(
-                            "Import an audio/video file, paste a URL, or switch to Record to capture your microphone or desktop audio.",
-                        ));
-                    });
-                },
-            );
-            return;
-        }
-
-        let table_h = (ui.available_height() - 8.0).max(200.0);
-        egui::Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(10))
-            .show(ui, |ui| {
-                TableBuilder::new(ui)
+    let table_h = (ui.available_height() - 8.0).max(200.0);
+    egui::Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .show(ui, |ui| {
+            TableBuilder::new(ui)
                     .id_salt("queue_jobs_table")
                     .max_scroll_height(table_h)
                     .min_scrolled_height(table_h)
@@ -161,7 +143,7 @@ pub fn show_queue_view(
                                 ui.add_space(6.0);
                                 let (fg, sbg) = match job.status {
                                     JobStatus::Completed => (GREEN, GREEN_BG),
-                                    JobStatus::Running => (PURPLE, Color32::from_rgb(0x28, 0x20, 0x3b)),
+                                    JobStatus::Running => (PURPLE, ACCENT_TINT_BG),
                                     JobStatus::Queued => (YELLOW, YELLOW_BG),
                                     JobStatus::Failed => (RED, RED_BG),
                                     JobStatus::Canceled => (MUTED, CONTROL),
@@ -260,8 +242,7 @@ pub fn show_queue_view(
                             });
                         });
                     });
-            });
-    });
+        });
 
     action
 }

@@ -75,8 +75,11 @@ pub fn voice_sample(audio: &[f32], spans: &[SpeakerSpan], speaker: usize, max_se
             if crowded == solo {
                 continue;
             }
-            let a = ((s.start * RATE as f64) as usize).min(audio.len());
-            let b = ((s.end.min(s.start + 3.0) * RATE as f64) as usize).min(audio.len());
+            let a = ((s.start.max(0.0) * RATE as f64) as usize).min(audio.len());
+            let b = ((s.end.max(0.0).min(s.start.max(0.0) + 3.0) * RATE as f64) as usize).min(audio.len());
+            if b <= a {
+                continue;
+            }
             sample.extend_from_slice(&audio[a..b.min(a + limit - sample.len())]);
         }
         if sample.len() >= RATE {

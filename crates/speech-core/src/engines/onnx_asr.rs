@@ -234,167 +234,244 @@ pub fn transcribe_parakeet<F>(
 where
     F: FnMut(f32, &str),
 {
-    on_progress(0.03, &format!("Loading {model_name}..."));
-    let threads = cfg.cpu_threads;
-
-    let mut encoder = create_ort_session(&model_dir.join("encoder-model.int8.onnx"), threads, cfg.use_gpu)?;
-    let mut decoder_joint = create_ort_session(&model_dir.join("decoder_joint-model.int8.onnx"), threads, cfg.use_gpu)?;
+    if audio_16k.is_empty() {
+        return Err(anyhow!("Audio is empty"));
+    }
+    on_progress(0.03, &format!("Detecting speech chunks for {model_name}..."));
+    let chunks = detect_speech_chunks(audio_16k, 30.0, 450, 250, cfg);
+    if chunks.is_empty() {
+        on_progress(0.98, "Done");
+        return Ok(TranscriptionOutput {
+            segments: Vec::new(),
+            detected_language: Some("en".to_string()),
+            model_label: model_name.to_string(),
+        });
+    }
 
     let vocab = load_vocab_txt(&model_dir.join("vocab.txt"))?;
     let blank_id = (vocab.len().saturating_sub(1)) as i32;
     let vocab_size = vocab.len();
     let durations: [usize; 5] = [0, 1, 2, 3, 4];
 
-    on_progress(0.08, "Detecting speech chunks...");
-    let chunks = detect_speech_chunks(audio_16k, 30.0, 450, 250, cfg);
-    let mut segments = Vec::new();
+    let fp16_enc = model_dir.join("encoder-model.fp16.onnx");
+    let use_fp16 = cfg.use_gpu && fp16_enc.is_file();
+    let enc_path = if use_fp16 {
+        fp16_enc
+    } else {
+        model_dir.join("encoder-model.int8.onnx")
+    };
+    // Fan out independent VAD chunks across parallel workers (work-stealing).
+    // Cap FP16 CUDA sessions to 2 per track (~5.5 GB total across 2 tracks) so VRAM never spills.
+    let max_w = if use_fp16 { 2 } else { 4 };
+    let n_workers = if chunks.len() >= 2 {
+        (crate::compute::max_threads() / 4).clamp(1, max_w).min(chunks.len())
+    } else {
+        1
+    };
+    let enc_threads = (cfg.cpu_threads / n_workers).max(1);
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let done_count = std::sync::atomic::AtomicUsize::new(0);
+    let total_chunks = chunks.len();
+    on_progress(
+        0.10,
+        &format!("Parakeet · {n_workers} parallel workers · 0/{total_chunks}"),
+    );
 
-    for (idx, chunk) in chunks.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(anyhow!("Transcription canceled"));
-        }
-        let slice = &audio_16k[chunk.start_sample..chunk.end_sample.min(audio_16k.len())];
-        if slice.len() < TARGET_SAMPLE_RATE as usize / 8 {
-            continue;
-        }
-        let pct = 0.1 + 0.85 * (idx as f32 / chunks.len().max(1) as f32);
-        on_progress(
-            pct,
-            &format!("Parakeet TDT transcribing {}/{}", idx + 1, chunks.len()),
-        );
+    let enc_path_ref = &enc_path;
+    let worker_results: Vec<Result<Vec<(usize, AsrSegment)>>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(n_workers);
+        for _ in 0..n_workers {
+            let cancel_w = cancel.clone();
+            let chunks_ref = &chunks;
+            let vocab_ref = &vocab;
+            let next_ref = &next_idx;
+            let done_ref = &done_count;
+            handles.push(s.spawn(move || -> Result<Vec<(usize, AsrSegment)>> {
+                let mut encoder = create_ort_session(
+                    enc_path_ref,
+                    enc_threads,
+                    cfg.use_gpu,
+                )?;
+                let mut decoder_joint =
+                    create_ort_session(&model_dir.join("decoder_joint-model.int8.onnx"), 1, false)?;
+                let mut local_segments = Vec::new();
+                let frame_step_secs = 0.08; // 8x subsampling * 10ms hop
 
-        let feats = compute_nemo_log_mel_128(slice); // (128, T)
-        let t_frames = feats.ncols();
-        if t_frames < 4 {
-            continue;
-        }
-        let feat_3d = feats.insert_axis(ndarray::Axis(0)); // (1, 128, T)
-        let len_arr = Array1::from_vec(vec![t_frames as i64]);
-
-        let enc_out = encoder.run(ort::inputs![
-            "audio_signal" => TensorRef::from_array_view(&feat_3d)?,
-            "length" => TensorRef::from_array_view(&len_arr)?
-        ])?;
-        let device = if encoder.uses_gpu() { "DirectML" } else { "CPU" };
-        on_progress(pct, &format!("Parakeet · {device} encoder · {}/{}", idx + 1, chunks.len()));
-        let (enc_shape, enc_data) = enc_out[0].try_extract_tensor::<f32>()?;
-        // enc_shape: (1, D, T_enc)
-        let enc_dim = enc_shape[1] as usize;
-        let enc_len = enc_shape[2] as usize;
-
-        // TDT greedy decoding with 2-layer LSTM state (2, 1, 640)
-        let mut h = Array3::<f32>::zeros((2, 1, 640));
-        let mut c = Array3::<f32>::zeros((2, 1, 640));
-        let mut last_token = blank_id;
-        let mut t = 0usize;
-        let mut emitted: Vec<(usize, i32)> = Vec::new();
-        let frame_step_secs = 0.08; // 8x subsampling * 10ms hop
-
-        while t < enc_len {
-            let mut enc_frame = vec![0.0f32; enc_dim];
-            for d in 0..enc_dim {
-                enc_frame[d] = enc_data[d * enc_len + t];
-            }
-            let enc_t = Array3::from_shape_vec((1, enc_dim, 1), enc_frame)?;
-            let targets = Array2::from_shape_vec((1, 1), vec![last_token])?;
-            let target_len = Array1::from_vec(vec![1i32]);
-
-            let out = decoder_joint.run(ort::inputs![
-                "encoder_outputs" => TensorRef::from_array_view(&enc_t)?,
-                "targets" => TensorRef::from_array_view(&targets)?,
-                "target_length" => TensorRef::from_array_view(&target_len)?,
-                "input_states_1" => TensorRef::from_array_view(&h)?,
-                "input_states_2" => TensorRef::from_array_view(&c)?
-            ])?;
-
-            let (_, logits) = out[0].try_extract_tensor::<f32>()?;
-            let tok_logits = &logits[..vocab_size.min(logits.len())];
-            let dur_logits = if logits.len() >= vocab_size + durations.len() {
-                &logits[vocab_size..vocab_size + durations.len()]
-            } else {
-                &[]
-            };
-
-            let best_tok = tok_logits
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i as i32)
-                .unwrap_or(blank_id);
-
-            let best_dur_idx = dur_logits
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i)
-                .unwrap_or(1);
-            let skip = durations.get(best_dur_idx).copied().unwrap_or(1);
-
-            if best_tok != blank_id {
-                emitted.push((t, best_tok));
-                last_token = best_tok;
-                // Update LSTM states only on non-blank emission
-                if let Ok((_, h_new)) = out[2].try_extract_tensor::<f32>() {
-                    if h_new.len() == h.len() {
-                        h.as_slice_mut().unwrap().copy_from_slice(h_new);
+                loop {
+                    if cancel_w.load(Ordering::Relaxed) {
+                        return Err(anyhow!("Transcription canceled"));
                     }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= chunks_ref.len() {
+                        break;
+                    }
+                    let chunk = &chunks_ref[idx];
+                    let slice = &audio_16k[chunk.start_sample..chunk.end_sample.min(audio_16k.len())];
+                    if slice.len() < TARGET_SAMPLE_RATE as usize / 8 {
+                        done_ref.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+
+                    let feats = compute_nemo_log_mel_128(slice); // (128, T)
+                    let t_frames = feats.ncols();
+                    if t_frames < 4 {
+                        done_ref.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let feat_3d = feats.insert_axis(ndarray::Axis(0)); // (1, 128, T)
+                    let len_arr = Array1::from_vec(vec![t_frames as i64]);
+
+                    let enc_out = encoder.run(ort::inputs![
+                        "audio_signal" => TensorRef::from_array_view(&feat_3d)?,
+                        "length" => TensorRef::from_array_view(&len_arr)?
+                    ])?;
+                    let (enc_shape, enc_data) = enc_out[0].try_extract_tensor::<f32>()?;
+                    let enc_dim = enc_shape[1] as usize;
+                    let enc_len = enc_shape[2] as usize;
+
+                    // TDT greedy decoding with 2-layer LSTM state (2, 1, 640)
+                    let mut h = Array3::<f32>::zeros((2, 1, 640));
+                    let mut c = Array3::<f32>::zeros((2, 1, 640));
+                    let mut last_token = blank_id;
+                    let mut t = 0usize;
+                    let mut symbols_at_t = 0usize;
+                    const MAX_SYMBOLS_PER_STEP: usize = 10;
+                    let mut emitted: Vec<(usize, i32)> = Vec::new();
+
+                    while t < enc_len {
+                        if cancel_w.load(Ordering::Relaxed) {
+                            return Err(anyhow!("Transcription canceled"));
+                        }
+                        let mut enc_frame = vec![0.0f32; enc_dim];
+                        for d in 0..enc_dim {
+                            enc_frame[d] = enc_data[d * enc_len + t];
+                        }
+                        let enc_t = Array3::from_shape_vec((1, enc_dim, 1), enc_frame)?;
+                        let targets = Array2::from_shape_vec((1, 1), vec![last_token])?;
+                        let target_len = Array1::from_vec(vec![1i32]);
+
+                        let out = decoder_joint.run(ort::inputs![
+                            "encoder_outputs" => TensorRef::from_array_view(&enc_t)?,
+                            "targets" => TensorRef::from_array_view(&targets)?,
+                            "target_length" => TensorRef::from_array_view(&target_len)?,
+                            "input_states_1" => TensorRef::from_array_view(&h)?,
+                            "input_states_2" => TensorRef::from_array_view(&c)?
+                        ])?;
+
+                        let (_, logits) = out[0].try_extract_tensor::<f32>()?;
+                        let tok_logits = &logits[..vocab_size.min(logits.len())];
+                        let dur_logits = if logits.len() >= vocab_size + durations.len() {
+                            &logits[vocab_size..vocab_size + durations.len()]
+                        } else {
+                            &[]
+                        };
+
+                        let best_tok = tok_logits
+                            .iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                            .map(|(i, _)| i as i32)
+                            .unwrap_or(blank_id);
+
+                        let best_dur_idx = dur_logits
+                            .iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                            .map(|(i, _)| i)
+                            .unwrap_or(1);
+                        let skip = durations.get(best_dur_idx).copied().unwrap_or(1);
+
+                        if best_tok != blank_id {
+                            emitted.push((t, best_tok));
+                            last_token = best_tok;
+                            if let Ok((_, h_new)) = out[2].try_extract_tensor::<f32>() {
+                                if h_new.len() == h.len() {
+                                    h.as_slice_mut().unwrap().copy_from_slice(h_new);
+                                }
+                            }
+                            if let Ok((_, c_new)) = out[3].try_extract_tensor::<f32>() {
+                                if c_new.len() == c.len() {
+                                    c.as_slice_mut().unwrap().copy_from_slice(c_new);
+                                }
+                            }
+                            if skip == 0 {
+                                symbols_at_t += 1;
+                                if symbols_at_t >= MAX_SYMBOLS_PER_STEP {
+                                    t += 1;
+                                    symbols_at_t = 0;
+                                }
+                            } else {
+                                t += skip;
+                                symbols_at_t = 0;
+                            }
+                        } else {
+                            t += skip.max(1);
+                            symbols_at_t = 0;
+                        }
+                    }
+
+                    if !emitted.is_empty() {
+                        let offset = chunk.start_secs();
+                        let mut words: Vec<WordTiming> = Vec::new();
+                        let mut full_text = String::new();
+                        for (frame_t, tok_id) in emitted {
+                            let piece = vocab_ref.get(tok_id as usize).map(String::as_str).unwrap_or("");
+                            let w_start = offset + frame_t as f64 * frame_step_secs;
+                            let w_end = w_start + 0.16;
+                            if let Some(stripped) = piece.strip_prefix('\u{2581}') {
+                                if !full_text.is_empty() {
+                                    full_text.push(' ');
+                                }
+                                full_text.push_str(stripped);
+                                words.push(WordTiming {
+                                    start: w_start,
+                                    end: w_end,
+                                    text: stripped.to_string(),
+                                    probability: None,
+                                });
+                            } else {
+                                full_text.push_str(piece);
+                                if let Some(last) = words.last_mut() {
+                                    last.text.push_str(piece);
+                                    last.end = w_end;
+                                } else {
+                                    words.push(WordTiming {
+                                        start: w_start,
+                                        end: w_end,
+                                        text: piece.to_string(),
+                                        probability: None,
+                                    });
+                                }
+                            }
+                        }
+                        let text = full_text.trim().to_string();
+                        if !text.is_empty() {
+                            local_segments.push((
+                                idx,
+                                AsrSegment {
+                                    start: chunk.start_secs(),
+                                    end: chunk.end_secs(),
+                                    text,
+                                    words,
+                                },
+                            ));
+                        }
+                    }
+
+                    done_ref.fetch_add(1, Ordering::Relaxed);
                 }
-                if let Ok((_, c_new)) = out[3].try_extract_tensor::<f32>() {
-                    if c_new.len() == c.len() {
-                        c.as_slice_mut().unwrap().copy_from_slice(c_new);
-                    }
-                }
-                t += skip;
-            } else {
-                t += skip.max(1);
-            }
+                Ok(local_segments)
+            }));
         }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
 
-        if !emitted.is_empty() {
-            let offset = chunk.start_secs();
-            let mut words: Vec<WordTiming> = Vec::new();
-            let mut full_text = String::new();
-            for (frame_t, tok_id) in emitted {
-                let piece = vocab.get(tok_id as usize).map(String::as_str).unwrap_or("");
-                let w_start = offset + frame_t as f64 * frame_step_secs;
-                let w_end = w_start + 0.16;
-                if let Some(stripped) = piece.strip_prefix('\u{2581}') {
-                    if !full_text.is_empty() {
-                        full_text.push(' ');
-                    }
-                    full_text.push_str(stripped);
-                    words.push(WordTiming {
-                        start: w_start,
-                        end: w_end,
-                        text: stripped.to_string(),
-                        probability: None,
-                    });
-                } else {
-                    full_text.push_str(piece);
-                    if let Some(last) = words.last_mut() {
-                        last.text.push_str(piece);
-                        last.end = w_end;
-                    } else {
-                        words.push(WordTiming {
-                            start: w_start,
-                            end: w_end,
-                            text: piece.to_string(),
-                            probability: None,
-                        });
-                    }
-                }
-            }
-            let text = full_text.trim().to_string();
-            if !text.is_empty() {
-                segments.push(AsrSegment {
-                    start: chunk.start_secs(),
-                    end: chunk.end_secs(),
-                    text,
-                    words,
-                });
-            }
-        }
+    let mut indexed_segments: Vec<(usize, AsrSegment)> = Vec::new();
+    for res in worker_results {
+        indexed_segments.extend(res?);
     }
+    indexed_segments.sort_by_key(|(idx, _)| *idx);
+    let segments: Vec<AsrSegment> = indexed_segments.into_iter().map(|(_, s)| s).collect();
 
     on_progress(0.98, "Done");
     Ok(TranscriptionOutput {

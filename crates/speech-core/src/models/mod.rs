@@ -79,7 +79,7 @@ pub struct ModelSpec {
 }
 
 pub const FFMPEG_ID: &str = "ffmpeg";
-pub const RECOMMENDED_ASR_ID: &str = "whisper-large-v3-turbo-q5";
+pub const RECOMMENDED_ASR_ID: &str = "parakeet-tdt-0.6b-v2";
 pub const DIARIZATION_ID: &str = "diarize-pyannote-wespeaker";
 pub const SEPARATION_ID: &str = "sepformer-whamr";
 pub const SILERO_ID: &str = "silero-vad-v5";
@@ -227,7 +227,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             archive_files: &[],
         },
         ModelSpec {
-            id: RECOMMENDED_ASR_ID,
+            id: "whisper-large-v3-turbo-q5",
             name: "Whisper Large v3 Turbo (Q5_0)",
             category: ModelCategory::WhisperGgml,
             backend: Some(AsrBackend::WhisperCpp),
@@ -351,17 +351,17 @@ pub fn catalog() -> Vec<ModelSpec> {
         },
         ModelSpec {
             id: "parakeet-tdt-0.6b-v2",
-            name: "NVIDIA Parakeet TDT 0.6B v2 (INT8 ONNX)",
+            name: "NVIDIA Parakeet TDT 0.6B v2 (FP16 CUDA)",
             category: ModelCategory::OnnxAsr,
             backend: Some(AsrBackend::ParakeetOnnx),
-            size_mb: 660,
-            description: "State-of-the-art English FastConformer-TDT ASR with punctuation and word timestamps.",
+            size_mb: 1410,
+            description: "State-of-the-art English FastConformer-TDT ASR with punctuation, word timestamps, and FP16 CUDA acceleration.",
             languages: "English",
             speed_hint: "Blazing Fast · SOTA English",
             files: &[
                 ModelFileSpec {
-                    relative_path: "parakeet-tdt-0.6b-v2/encoder-model.int8.onnx",
-                    url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/main/encoder-model.int8.onnx",
+                    relative_path: "parakeet-tdt-0.6b-v2/encoder-model.fp16.onnx",
+                    url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/main/encoder-model.fp16.onnx",
                 },
                 ModelFileSpec {
                     relative_path: "parakeet-tdt-0.6b-v2/decoder_joint-model.int8.onnx",
@@ -377,17 +377,29 @@ pub fn catalog() -> Vec<ModelSpec> {
             archive_files: &[],
         },
 
-        // --- Speaker Diarization (Pyannote 3.0 + WeSpeaker ResNet34-LM) ---
+        // --- Speaker Diarization (Nemotron 3 + Pyannote 3.0 + WeSpeaker ResNet34-LM) ---
         ModelSpec {
             id: DIARIZATION_ID,
-            name: "Speaker Diarization Pack (Pyannote 3.0 + WeSpeaker)",
+            name: "Speaker Diarization Pack (Nemotron 3 + Pyannote)",
             category: ModelCategory::Diarization,
             backend: None,
-            size_mb: 32,
-            description: "Labels speakers and flags overlapping speech for review. Install SepFormer for Detailed separation.",
+            size_mb: 430,
+            description: "NVIDIA Nemotron 3 Diarization (up to 8 speakers, 10 ms resolution) plus Pyannote/WeSpeaker fallback for fixed-count regrouping.",
             languages: "Language Agnostic",
-            speed_hint: "Local ONNX models",
+            speed_hint: "Local ONNX models (CUDA)",
             files: &[
+                ModelFileSpec {
+                    relative_path: "nemotron-3-diarization/model.onnx",
+                    url: "https://huggingface.co/joosthel/Nemotron-3-Diarization-ONNX/resolve/main/model.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "nemotron-3-diarization/preprocessor_core.onnx",
+                    url: "https://huggingface.co/joosthel/Nemotron-3-Diarization-ONNX/resolve/main/preprocessor_core.onnx",
+                },
+                ModelFileSpec {
+                    relative_path: "nemotron-3-diarization/constants.npz",
+                    url: "https://huggingface.co/joosthel/Nemotron-3-Diarization-ONNX/resolve/main/constants.npz",
+                },
                 ModelFileSpec {
                     relative_path: "diarize/pyannote-seg-3.0.onnx",
                     url: "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",

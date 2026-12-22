@@ -1,10 +1,10 @@
 use crate::project::export::{export_project, render_subtitles, resize_rows, ExportFormat, ExportOptions};
 use crate::project::{format_timestamp, Project};
 use crate::theme::{
-    muted, panel_frame, primary_button, secondary_button, section_title, semibold, BORDER, INK,
-    MUTED, PURPLE, YELLOW,
+    muted, panel_frame, primary_button, secondary_button, semibold, INK, MUTED, YELLOW,
 };
-use egui::{Align, Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
+use crate::ui::components;
+use egui::{Align, Color32, CornerRadius, Layout, RichText, ScrollArea, Stroke, Ui, Vec2};
 
 pub enum ExportViewAction {
     None,
@@ -20,39 +20,26 @@ pub fn show_export_view(
     let mut action = ExportViewAction::None;
 
     let Some(proj) = project else {
-        panel_frame().show(ui, |ui| {
-            let avail = ui.available_size();
-            ui.allocate_ui_with_layout(
-                avail,
-                Layout::centered_and_justified(egui::Direction::TopDown),
-                |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(section_title("No Project Ready to Export"));
-                        ui.add_space(6.0);
-                        ui.label(muted(
-                            "Transcribe a recording or open an existing project first, then return here to export.",
-                        ));
-                        ui.add_space(14.0);
-                        if ui.add(primary_button("Go to Add Audio")).clicked() {
-                            action = ExportViewAction::GoToAddAudio;
-                        }
-                    });
-                },
-            );
-        });
+        components::empty_state(
+            ui,
+            "No Project Ready to Export",
+            "Transcribe a recording or open an existing project first, then return here to export.",
+            |ui| {
+                if ui.add(primary_button("Go to Add Audio")).clicked() {
+                    action = ExportViewAction::GoToAddAudio;
+                }
+            },
+        );
         return action;
     };
 
-    ui.horizontal(|ui| {
-        ui.label(crate::theme::page_title(&format!("Export · {}", proj.title)));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{} lines", proj.rows.len()))
-                    .monospace()
-                    .size(12.5)
-                    .color(MUTED),
-            );
-        });
+    components::page_header(ui, &format!("Export · {}", proj.title), None, |ui| {
+        ui.label(
+            RichText::new(format!("{} lines", proj.rows.len()))
+                .monospace()
+                .size(12.5)
+                .color(MUTED),
+        );
     });
 
     let unnamed = proj.names.len().saturating_sub(proj.named_speaker_count());

@@ -84,6 +84,110 @@ pub fn paint_chevron_right(p: &Painter, center: Pos2, size: f32, color: Color32)
     p.add(Shape::line(pts, Stroke::new(1.5_f32, color)));
 }
 
+/// Crisp vector close `×` icon (two diagonal strokes).
+pub fn paint_close_x(p: &Painter, center: Pos2, size: f32, color: Color32) {
+    let s = size * 0.42;
+    let stroke = Stroke::new(1.75_f32, color);
+    p.line_segment(
+        [pos2(center.x - s, center.y - s), pos2(center.x + s, center.y + s)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(center.x + s, center.y - s), pos2(center.x - s, center.y + s)],
+        stroke,
+    );
+}
+
+/// Sidebar nav icons (16x16 crisp minimal vector strokes).
+pub fn paint_nav_plus(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.6_f32, col);
+    p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], st);
+    p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], st);
+}
+
+pub fn paint_nav_queue(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    for dy in [-r * 0.72, 0.0, r * 0.72] {
+        p.line_segment([pos2(c.x - r, c.y + dy), pos2(c.x + r, c.y + dy)], st);
+    }
+}
+
+pub fn paint_nav_review(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::splat(r * 2.0)),
+        2.5,
+        st,
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [pos2(c.x - r * 0.5, c.y - r * 0.25), pos2(c.x + r * 0.5, c.y - r * 0.25)],
+        st,
+    );
+    p.line_segment(
+        [pos2(c.x - r * 0.5, c.y + r * 0.25), pos2(c.x + r * 0.2, c.y + r * 0.25)],
+        st,
+    );
+}
+
+pub fn paint_nav_export(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    p.line_segment([pos2(c.x, c.y + r * 0.5), pos2(c.x, c.y - r * 0.7)], st);
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - r * 0.5, c.y - r * 0.2),
+            pos2(c.x, c.y - r * 0.7),
+            pos2(c.x + r * 0.5, c.y - r * 0.2),
+        ],
+        st,
+    ));
+    p.line_segment([pos2(c.x - r * 0.7, c.y + r * 0.8), pos2(c.x + r * 0.7, c.y + r * 0.8)], st);
+}
+
+pub fn paint_nav_models(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    p.add(Shape::line(
+        vec![
+            pos2(c.x, c.y - r),
+            pos2(c.x + r, c.y - r * 0.35),
+            pos2(c.x, c.y + r * 0.3),
+            pos2(c.x - r, c.y - r * 0.35),
+            pos2(c.x, c.y - r),
+        ],
+        st,
+    ));
+    p.add(Shape::line(
+        vec![
+            pos2(c.x - r, c.y + r * 0.25),
+            pos2(c.x, c.y + r * 0.9),
+            pos2(c.x + r, c.y + r * 0.25),
+        ],
+        st,
+    ));
+}
+
+pub fn paint_nav_settings(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.42;
+    let st = Stroke::new(1.5_f32, col);
+    p.circle_stroke(c, r * 0.55, st);
+    for i in 0..6 {
+        let ang = (i as f32) * std::f32::consts::TAU / 6.0;
+        let (sin, cos) = ang.sin_cos();
+        p.line_segment(
+            [
+                pos2(c.x + cos * r * 0.65, c.y + sin * r * 0.65),
+                pos2(c.x + cos * r * 1.05, c.y + sin * r * 1.05),
+            ],
+            st,
+        );
+    }
+}
+
 /// Crisp vector upload/waveform icon for the Add Audio drop zone.
 pub fn paint_upload_icon(p: &Painter, center: Pos2, size: f32, color: Color32) {
     let s = size * 0.5;

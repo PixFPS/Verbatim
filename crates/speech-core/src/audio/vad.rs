@@ -59,14 +59,57 @@ fn run_silero_vad(
     model_path: &std::path::Path,
     min_silence_ms: u64,
     speech_pad_ms: u64,
-    cfg: &crate::engines::TranscriptionConfig,
+    _cfg: &crate::engines::TranscriptionConfig,
 ) -> anyhow::Result<Vec<SpeechChunk>> {
-    let mut session = create_ort_session(model_path, cfg.cpu_threads, cfg.use_gpu)?;
+    // For long recordings (> 5 min), split into parallel CPU segments so Silero VAD
+    // doesn't bottleneck on 1 CPU core.
+    let min_parallel_samples = 5 * 60 * TARGET_SAMPLE_RATE as usize;
+    if audio.len() >= min_parallel_samples {
+        let n_workers = (crate::compute::max_threads() / 2).clamp(2, 8);
+        let seg_len = audio.len().div_ceil(n_workers);
+        let parts: Vec<anyhow::Result<Vec<SpeechChunk>>> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(n_workers);
+            for w in 0..n_workers {
+                let start = w * seg_len;
+                if start >= audio.len() {
+                    break;
+                }
+                let end = (start + seg_len).min(audio.len());
+                let slice = &audio[start..end];
+                handles.push(s.spawn(move || {
+                    let mut spans = run_silero_vad_single(slice, model_path, min_silence_ms, speech_pad_ms)?;
+                    for sp in &mut spans {
+                        sp.start_sample += start;
+                        sp.end_sample += start;
+                    }
+                    Ok(spans)
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut all = Vec::new();
+        for part in parts {
+            all.extend(part?);
+        }
+        return Ok(all);
+    }
+    run_silero_vad_single(audio, model_path, min_silence_ms, speech_pad_ms)
+}
+
+fn run_silero_vad_single(
+    audio: &[f32],
+    model_path: &std::path::Path,
+    min_silence_ms: u64,
+    speech_pad_ms: u64,
+) -> anyhow::Result<Vec<SpeechChunk>> {
+    // Silero VAD is a tiny 2 MB recurrent model invoked per 32 ms frame.
+    // Running it on DirectML pays per-frame GPU dispatch/sync overhead (50x slower than 1-thread CPU).
+    let mut session = create_ort_session(model_path, 1, false)?;
 
     let window = 512usize; // 32 ms at 16 kHz
     let context_len = 64usize;
     let mut state = ndarray::Array3::<f32>::zeros((2, 1, 128));
-    let mut context = vec![0.0f32; context_len];
+    let mut input_arr = Array2::<f32>::zeros((1, context_len + window));
     let sr = ndarray::arr1(&[TARGET_SAMPLE_RATE as i64]);
 
     let threshold = 0.45f32;
@@ -80,16 +123,17 @@ fn run_silero_vad(
 
     let mut pos = 0usize;
     while pos < audio.len() {
-        let mut input_buf = Vec::with_capacity(context_len + window);
-        input_buf.extend_from_slice(&context);
-        let end = (pos + window).min(audio.len());
-        input_buf.extend_from_slice(&audio[pos..end]);
-        while input_buf.len() < context_len + window {
-            input_buf.push(0.0);
+        let buf = input_arr.as_slice_mut().unwrap();
+        if pos > 0 {
+            buf.copy_within(window..window + context_len, 0);
         }
-        context.copy_from_slice(&input_buf[input_buf.len() - context_len..]);
+        let end = (pos + window).min(audio.len());
+        let len = end - pos;
+        buf[context_len..context_len + len].copy_from_slice(&audio[pos..end]);
+        if len < window {
+            buf[context_len + len..].fill(0.0);
+        }
 
-        let input_arr = Array2::from_shape_vec((1, context_len + window), input_buf)?;
         let outputs = session.run(ort::inputs![
             "input" => TensorRef::from_array_view(&input_arr)?,
             "state" => TensorRef::from_array_view(&state)?,

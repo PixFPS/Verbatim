@@ -1,6 +1,37 @@
 use crate::models::{installed_models, AsrBackend, LocalModel};
+use crate::storage::AppSettings;
 use crate::theme::semibold;
 use egui::{ComboBox, Ui};
+
+/// Model name, hardware line and whether it runs on the GPU, for the engine card and status bar.
+pub fn engine_summary(settings: &AppSettings) -> (String, String, bool) {
+    if settings.default_backend == AsrBackend::OpenAiApi {
+        let profile = settings.api_profiles.get(settings.active_api_profile);
+        let model = profile
+            .map(|p| p.model.trim())
+            .filter(|m| !m.is_empty())
+            .unwrap_or("API model")
+            .to_string();
+        let name = profile.map(|p| p.name.trim()).filter(|n| !n.is_empty());
+        let hw = match name {
+            Some(n) => format!("Cloud transcription · {n}"),
+            None => "Cloud transcription".to_string(),
+        };
+        return (model, hw, false);
+    }
+    let model = crate::models::find_spec(&settings.default_model_id)
+        .map(|s| s.name.to_string())
+        .unwrap_or_else(|| settings.default_model_id.clone());
+    let gpu = match settings.default_backend {
+        AsrBackend::WhisperCpp => cfg!(feature = "vulkan").then_some("Whisper.cpp · Vulkan GPU"),
+        _ => Some("ONNX · CUDA / DirectML"),
+    }
+    .filter(|_| settings.use_gpu);
+    match gpu {
+        Some(label) => (model, label.to_string(), true),
+        None => (model, format!("{} CPU Threads", settings.cpu_threads), false),
+    }
+}
 
 /// Never switch from local processing to a remote API as a fallback.
 pub fn select_installed(backend: &mut AsrBackend, id: &mut String, installed: &[LocalModel]) {

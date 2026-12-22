@@ -65,8 +65,19 @@ pub fn compute_kaldi_fbank_80(
         .map(|i| 0.54 - 0.46 * (2.0 * PI * i as f32 / (win_len - 1) as f32).cos())
         .collect();
 
+    // Precompute sparse non-zero ranges per mel bin (each triangular filter covers only ~5-20 bins)
+    let sparse_fb: Vec<(usize, &[f32])> = mel_fb
+        .iter()
+        .map(|row| {
+            let start = row.iter().position(|&v| v > 0.0).unwrap_or(0);
+            let end = row.iter().rposition(|&v| v > 0.0).map(|i| i + 1).unwrap_or(start);
+            (start, &row[start..end])
+        })
+        .collect();
+
     let mut feats = Array2::<f32>::zeros((n_frames, n_mels));
     let mut buf = vec![Complex::new(0.0f32, 0.0f32); n_fft];
+    let mut power = vec![0.0f32; n_bins];
 
     for fi in 0..n_frames {
         let start = fi * hop_len;
@@ -74,9 +85,6 @@ pub fn compute_kaldi_fbank_80(
 
         // Remove DC offset & scale to int16 range (WeSpeaker `normalize_samples: 0`)
         let mean = frame.iter().copied().sum::<f32>() / win_len as f32;
-        for c in buf.iter_mut() {
-            *c = Complex::new(0.0, 0.0);
-        }
         let mut prev = (frame[0] - mean) * 32768.0;
         for j in 0..win_len {
             let cur = (frame[j] - mean) * 32768.0;
@@ -84,17 +92,17 @@ pub fn compute_kaldi_fbank_80(
             prev = cur;
             buf[j] = Complex::new(pre * window[j], 0.0);
         }
+        buf[win_len..n_fft].fill(Complex::new(0.0, 0.0));
 
         fft.process(&mut buf);
-        let mut power = vec![0.0f32; n_bins];
         for k in 0..n_bins {
             power[k] = buf[k].norm_sqr();
         }
-        for m in 0..n_mels {
+        for (m, &(k0, weights)) in sparse_fb.iter().enumerate() {
             let mut sum = 0.0f32;
-            let row = &mel_fb[m];
-            for k in 0..n_bins {
-                sum += row[k] * power[k];
+            let p_slice = &power[k0..k0 + weights.len()];
+            for (&w, &p) in weights.iter().zip(p_slice.iter()) {
+                sum += w * p;
             }
             feats[(fi, m)] = sum.max(1e-10).ln();
         }

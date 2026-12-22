@@ -3,10 +3,43 @@ use crate::audio::TARGET_SAMPLE_RATE;
 use crate::engines::{AsrSegment, TranscriptionConfig, TranscriptionOutput};
 use crate::types::WordTiming;
 use anyhow::{anyhow, Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+static WHISPER_CACHE: OnceLock<Mutex<Option<(PathBuf, bool, Arc<WhisperContext>)>>> = OnceLock::new();
+
+fn load_cached_whisper(model_path: &Path, use_gpu: bool) -> Result<Arc<WhisperContext>> {
+    let cache = WHISPER_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache
+        .lock()
+        .map_err(|_| anyhow!("Whisper model cache lock poisoned"))?;
+    if let Some((cached_path, cached_gpu, ctx)) = guard.as_ref() {
+        if cached_path == model_path && *cached_gpu == use_gpu {
+            return Ok(Arc::clone(ctx));
+        }
+    }
+    let path = model_path.to_str().ok_or_else(|| anyhow!("Invalid model path"))?;
+    let load = |gpu| {
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(gpu);
+        params.flash_attn(gpu);
+        WhisperContext::new_with_params(path, params)
+    };
+    let ctx = load(use_gpu)
+        .or_else(|e| {
+            if !use_gpu {
+                return Err(e);
+            }
+            tracing::warn!("Whisper GPU initialization failed ({e}). Retrying on CPU.");
+            load(false)
+        })
+        .with_context(|| format!("Failed to load Whisper GGML model {}", model_path.display()))?;
+    let ctx = Arc::new(ctx);
+    *guard = Some((model_path.to_path_buf(), use_gpu, Arc::clone(&ctx)));
+    Ok(ctx)
+}
 
 pub fn transcribe_whisper<F>(
     audio_16k: &[f32],
@@ -22,32 +55,36 @@ where
         return Err(anyhow!("Audio is empty"));
     }
 
+    let timing = std::env::var_os("COMMS_TIMING").is_some();
     on_progress(0.02, "Loading Whisper model...");
 
-    let path = model_path.to_str().ok_or_else(|| anyhow!("Invalid model path"))?;
-    let load = |gpu| {
-        let mut params = WhisperContextParameters::default();
-        params.use_gpu(gpu);
-        WhisperContext::new_with_params(path, params)
-    };
-    let ctx = load(cfg.use_gpu).or_else(|e| {
-        if !cfg.use_gpu { return Err(e); }
-        tracing::warn!("Whisper GPU initialization failed ({e}). Retrying on CPU.");
-        load(false)
-    })
-    .with_context(|| format!("Failed to load Whisper GGML model {}", model_path.display()))?;
-
-    let mut state = ctx.create_state().context("Failed to create Whisper state")?;
-
-    let chunks: Vec<SpeechChunk> = if cfg.use_vad {
-        on_progress(0.05, "Detecting speech activity (VAD)...");
-        detect_speech_chunks(audio_16k, 28.0, 450, 250, cfg)
+    // Load Whisper model (GPU/disk) and run Silero VAD (1-thread CPU) concurrently.
+    let (ctx, chunks, t_load, t_vad) = if cfg.use_vad {
+        std::thread::scope(|s| -> Result<_> {
+            let vad_handle = s.spawn(|| {
+                let tv = std::time::Instant::now();
+                let c = detect_speech_chunks(audio_16k, 28.0, 450, 250, cfg);
+                (c, tv.elapsed())
+            });
+            let tl = std::time::Instant::now();
+            let ctx = load_cached_whisper(model_path, cfg.use_gpu)?;
+            let t_load = tl.elapsed();
+            let (chunks, t_vad) = vad_handle.join().unwrap();
+            Ok((ctx, chunks, t_load, t_vad))
+        })?
     } else {
-        vec![SpeechChunk {
+        let tl = std::time::Instant::now();
+        let ctx = load_cached_whisper(model_path, cfg.use_gpu)?;
+        let t_load = tl.elapsed();
+        let chunks = vec![SpeechChunk {
             start_sample: 0,
             end_sample: audio_16k.len(),
-        }]
+        }];
+        (ctx, chunks, t_load, std::time::Duration::ZERO)
     };
+
+    let mut state = ctx.create_state().context("Failed to create Whisper state")?;
+    let t_asr0 = std::time::Instant::now();
 
     let total_samples: usize = chunks
         .iter()
@@ -204,6 +241,15 @@ where
         processed_samples += slice.len();
     }
 
+    if timing {
+        eprintln!(
+            "[TIMING] whisper: load={:.3}s vad={:.3}s infer={:.3}s chunks={}",
+            t_load.as_secs_f64(),
+            t_vad.as_secs_f64(),
+            t_asr0.elapsed().as_secs_f64(),
+            chunks.len()
+        );
+    }
     on_progress(0.98, "Finalizing transcript...");
     let model_label = model_path
         .file_stem()

@@ -23,6 +23,29 @@ impl FileTracks {
         file
     }
 
+    pub fn from_merged_files(files: &[std::path::PathBuf], settings: &AppSettings) -> Self {
+        let tracks: Vec<AudioTrackInfo> = files
+            .iter()
+            .enumerate()
+            .map(|(i, p)| AudioTrackInfo {
+                index: i,
+                codec: "audio".into(),
+                channels: 2,
+                is_default: i == 0,
+                language: String::new(),
+                title: p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Track")
+                    .to_string(),
+                bitrate_kbps: 0,
+            })
+            .collect();
+        let mut file = Self::new(tracks, settings);
+        file.selection.checked = (0..files.len()).collect();
+        file
+    }
+
     fn new(tracks: Vec<AudioTrackInfo>, settings: &AppSettings) -> Self {
         // Keep different track counts and language orders independent.
         let languages: Vec<_> = tracks

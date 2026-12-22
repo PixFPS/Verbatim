@@ -64,7 +64,39 @@ pub fn process_track(
     progress: impl Fn(f32, &str) + Sync,
 ) -> Result<TrackOutput> {
     let asr_share = if opts.identify { 0.6 } else { 1.0 };
-    let out = transcribe_audio(samples, cfg, cancel.clone(), |p, s| progress(p * asr_share, s))?;
+    let detailed = opts.separation == Separation::Detailed;
+    let diarize_share = if detailed { 0.2 } else { 0.4 };
+
+    // Run ASR (Vulkan) and diarization (DirectML/CPU) concurrently when speaker identification is enabled.
+    let (out, diarized) = if opts.identify {
+        std::thread::scope(|s| -> Result<_> {
+            let cancel_d = cancel.clone();
+            let progress_ref = &progress;
+            let diarize_handle = s.spawn(move || {
+                match diarize_audio(
+                    samples,
+                    opts.speaker_count,
+                    opts.cpu_threads,
+                    opts.use_gpu,
+                    cancel_d,
+                    |p, st| progress_ref(asr_share + p * diarize_share, st),
+                ) {
+                    Ok(found) => Ok(Some(found)),
+                    Err(e) if e.is::<crate::diarize::NoSpeech>() => Ok(None),
+                    Err(e) => Err(e),
+                }
+            });
+            let asr_res = transcribe_audio(samples, cfg, cancel.clone(), |p, st| {
+                progress(p * asr_share, st)
+            });
+            let diarize_res = diarize_handle.join().unwrap();
+            Ok((asr_res?, diarize_res?))
+        })?
+    } else {
+        let out = transcribe_audio(samples, cfg, cancel.clone(), |p, s| progress(p * asr_share, s))?;
+        (out, None)
+    };
+
     let words: Vec<WordTiming> = out
         .segments
         .iter()
@@ -79,26 +111,7 @@ pub fn process_track(
     std::fs::write(words_path(dir, source), serde_json::to_vec(&words)?)?;
 
     let mut voices = Vec::new();
-    let detailed = opts.separation == Separation::Detailed;
-    let diarize_share = if detailed { 0.2 } else { 0.4 };
-    let diarized = if opts.identify && !words.is_empty() {
-        match diarize_audio(
-            samples,
-            opts.speaker_count,
-            opts.cpu_threads,
-            opts.use_gpu,
-            cancel.clone(),
-            |p, s| progress(asr_share + p * diarize_share, s),
-        ) {
-            Ok(found) => Some(found),
-            // A silent or near-silent track must not fail the whole job. Whatever the
-            // recognizer returned is most likely invented, so it is flagged for review.
-            Err(e) if e.is::<crate::diarize::NoSpeech>() => None,
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
-    };
+    let diarized = if words.is_empty() { None } else { diarized };
     let flag_all = opts.identify && diarized.is_none();
     let rows = if let Some((spans, cache)) = diarized {
         if detailed {
@@ -110,7 +123,9 @@ pub fn process_track(
                 serde_json::to_vec(&repairs)?,
             )?;
         }
-        std::fs::write(cache_path(dir, source), serde_json::to_vec(&cache)?)?;
+        if !cache.embeddings.is_empty() {
+            std::fs::write(cache_path(dir, source), serde_json::to_vec(&cache)?)?;
+        }
         let rows = crate::separation::rows(dir, source, &words, &spans, 0)?;
         voices = spans;
         rows
@@ -153,8 +168,13 @@ pub fn regroup_track(
         return Ok((Vec::new(), Vec::new()));
     }
     let cache_file = cache_path(dir, source);
-    let spans = if cache_file.exists() {
+    let cached = if cache_file.exists() {
         let cache: DiarizeCache = serde_json::from_slice(&std::fs::read(&cache_file)?)?;
+        (!cache.embeddings.is_empty()).then_some(cache)
+    } else {
+        None
+    };
+    let spans = if let Some(cache) = cached {
         cluster_from_cache(&cache, count, DEFAULT_VOICE_DISTANCE)?
     } else {
         let samples = crate::audio::decode_wav_to_16k_mono(&audio()?)?;
@@ -167,7 +187,9 @@ pub fn regroup_track(
             |_, _| {},
         ) {
             Ok((spans, cache)) => {
-                std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
+                if !cache.embeddings.is_empty() {
+                    std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
+                }
                 spans
             }
             // Same as process_track: a silent track keeps its lines as one voice, flagged.

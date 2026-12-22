@@ -192,11 +192,15 @@ impl Default for AppSettings {
     fn default() -> Self {
         let threads = crate::compute::default_threads();
         Self {
-            default_backend: AsrBackend::WhisperCpp,
-            default_model_id: "whisper-large-v3-turbo".to_string(),
+            default_backend: AsrBackend::ParakeetOnnx,
+            default_model_id: "parakeet-tdt-0.6b-v2".to_string(),
             default_language: "auto".to_string(),
             default_initial_prompt: String::new(),
-            default_mic_name: "Me".to_string(),
+            default_mic_name: std::env::var("USERNAME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Me".to_string()),
             track_selections: Default::default(),
             use_gpu: true,
             cpu_threads: threads,
