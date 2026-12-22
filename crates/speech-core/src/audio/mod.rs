@@ -75,10 +75,13 @@ impl AudioTrackInfo {
 }
 
 pub fn find_ffmpeg(override_path: &str) -> Option<PathBuf> {
-    if !override_path.trim().is_empty() {
-        let p = PathBuf::from(override_path.trim());
-        if p.exists() {
-            return Some(p);
+    // Accept what Explorer gives: a quoted path (Copy as path) or the folder.
+    let chosen = override_path.trim().trim_matches('"').trim();
+    if !chosen.is_empty() {
+        let path = PathBuf::from(chosen);
+        let path = if path.is_dir() { path.join("ffmpeg.exe") } else { path };
+        if path.is_file() {
+            return Some(path);
         }
     }
     if let Some(p) = crate::models::managed_ffmpeg() {

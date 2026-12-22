@@ -181,42 +181,28 @@ fn render_export(
         }
         ExportFormat::Csv => {
             // The BOM makes Excel read names and text as UTF-8 instead of the ANSI code page.
-            let mut out = String::from("\u{FEFF}start,end,timestamp,speaker,text,needs_review\n");
+            let mut out = String::from("\u{FEFF}");
+            if opts.include_timestamps {
+                out.push_str("start,end,timestamp,");
+            }
+            if opts.include_speakers {
+                out.push_str("speaker,");
+            }
+            out.push_str("text,needs_review\n");
             for r in &rows {
-                let spk = csv_escape(&project.speaker_label(r.speaker));
-                let txt = csv_escape(&r.text);
-                out.push_str(&format!(
-                    "{:.3},{:.3},{},{},{},{}\n",
-                    r.start,
-                    r.end,
-                    format_timestamp(r.start),
-                    spk,
-                    txt,
-                    r.needs_review
-                ));
+                if opts.include_timestamps {
+                    out.push_str(&format!("{:.3},{:.3},{},", r.start, r.end, format_timestamp(r.start)));
+                }
+                if opts.include_speakers {
+                    out.push_str(&csv_escape(&project.speaker_label(r.speaker)));
+                    out.push(',');
+                }
+                out.push_str(&format!("{},{}\n", csv_escape(&r.text), r.needs_review));
             }
             file.write_all(out.as_bytes())?;
         }
         ExportFormat::Markdown => {
-            let mut out = format!("# {}\n\n", project.title);
-            let speakers: Vec<String> = (0..project.names.len())
-                .map(|i| project.speaker_label(i))
-                .collect();
-            out.push_str(&format!(
-                "**Speakers:** {}\n\n---\n\n",
-                speakers.join(" · ")
-            ));
-            for r in &rows {
-                if opts.include_timestamps {
-                    out.push_str(&format!("`{}` ", format_timestamp(r.start)));
-                }
-                if opts.include_speakers {
-                    out.push_str(&format!("**{}:** ", project.speaker_label(r.speaker)));
-                }
-                out.push_str(&r.text);
-                out.push_str("\n\n");
-            }
-            file.write_all(out.as_bytes())?;
+            file.write_all(render_markdown(project, &rows, opts).as_bytes())?;
         }
         ExportFormat::Docx => {
             write_docx(project, &rows, file, opts)?;
@@ -224,6 +210,25 @@ fn render_export(
     }
     file.sync_all()?;
     Ok(pending)
+}
+
+pub fn render_markdown(project: &Project, rows: &[TranscriptRow], opts: &ExportOptions) -> String {
+    let mut out = format!("# {}\n\n", project.title);
+    if opts.include_speakers {
+        let speakers: Vec<String> = (0..project.names.len()).map(|i| project.speaker_label(i)).collect();
+        out.push_str(&format!("**Speakers:** {}\n\n---\n\n", speakers.join(" · ")));
+    }
+    for r in rows {
+        if opts.include_timestamps {
+            out.push_str(&format!("`{}` ", format_timestamp(r.start)));
+        }
+        if opts.include_speakers {
+            out.push_str(&format!("**{}:** ", project.speaker_label(r.speaker)));
+        }
+        out.push_str(&r.text);
+        out.push_str("\n\n");
+    }
+    out
 }
 
 pub fn render_subtitles(project: &Project, rows: &[TranscriptRow], opts: &ExportOptions) -> String {
@@ -354,15 +359,16 @@ fn write_docx(
         r#"<w:p><w:pPr><w:spacing w:after="160"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="36"/><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
         xml_escape(&project.title)
     ));
-    // Speaker roster line
-    let roster = (0..project.names.len())
-        .map(|i| project.speaker_label(i))
-        .collect::<Vec<_>>()
-        .join("   /   ");
-    body.push_str(&format!(
-        r#"<w:p><w:pPr><w:spacing w:after="240"/></w:pPr><w:r><w:rPr><w:color w:val="59687B"/><w:sz w:val="20"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
-        xml_escape(&roster)
-    ));
+    if opts.include_speakers {
+        let roster = (0..project.names.len())
+            .map(|i| project.speaker_label(i))
+            .collect::<Vec<_>>()
+            .join("   /   ");
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:spacing w:after="240"/></w:pPr><w:r><w:rPr><w:color w:val="59687B"/><w:sz w:val="20"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            xml_escape(&roster)
+        ));
+    }
 
     for row in rows {
         body.push_str(r#"<w:p><w:pPr><w:keepLines/><w:spacing w:after="100"/></w:pPr>"#);
@@ -567,6 +573,36 @@ mod export_tests {
         assert!(export_new(&p, &watched, &opts).is_err());
         assert_eq!(fs::read_to_string(&watched)?, "user edits");
         assert_eq!(fs::read_dir(dir.path())?.count(), 4);
+        Ok(())
+    }
+
+    /// People untick these to share a transcript without names or times.
+    #[test]
+    fn unticked_content_stays_out_of_every_document() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = sample();
+        p.names = vec!["Secretname".into()];
+        p.rows[0].start = 3723.0;
+        p.rows[0].end = 3725.0;
+        for format in [ExportFormat::Txt, ExportFormat::Csv, ExportFormat::Markdown, ExportFormat::Docx, ExportFormat::Srt, ExportFormat::Vtt] {
+            let path = dir.path().join(format!("out.{}", format.extension()));
+            for (include_speakers, include_timestamps) in [(false, true), (true, false), (false, false), (true, true)] {
+                export_project(&p, &path, &ExportOptions { format, include_speakers, include_timestamps, ..Default::default() })?;
+                let text = if format == ExportFormat::Docx {
+                    std::io::read_to_string(zip::ZipArchive::new(File::open(&path)?)?.by_name("word/document.xml")?)?
+                } else {
+                    fs::read_to_string(&path)?
+                };
+                assert_eq!(text.contains("Secretname"), include_speakers, "{format:?}");
+                if !matches!(format, ExportFormat::Srt | ExportFormat::Vtt) {
+                    assert_eq!(text.contains("01:02:03") || text.contains("3723"), include_timestamps, "{format:?}");
+                }
+                if format == ExportFormat::Csv {
+                    let columns: Vec<_> = text.trim().lines().map(|l| l.split(',').count()).collect();
+                    assert_eq!(columns[0], columns[1], "{text}");
+                }
+            }
+        }
         Ok(())
     }
 

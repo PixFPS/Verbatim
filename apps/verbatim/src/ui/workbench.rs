@@ -149,6 +149,35 @@ impl WorkbenchState {
         }
     }
 
+    /// Reassign, Mark Reviewed and Merge act on the selection, so drop lines a filter hides.
+    /// Then select the first line shown, so those actions are ready to use.
+    fn select_only_shown_rows(&mut self) {
+        let shown = self.filtered_indices();
+        self.selected_rows.retain(|r| shown.binary_search(r).is_ok());
+        if let (true, Some(&first)) = (self.selected_rows.is_empty(), shown.first()) {
+            self.selected_rows.insert(first);
+            self.anchor_row = Some(first);
+            self.assign_speaker = self.project.as_ref().map_or(0, |p| p.rows[first].speaker);
+        }
+    }
+
+    /// Saves the line being typed, if it changed.
+    pub fn commit_edit(&mut self) -> Option<String> {
+        let (row, text) = self.editing_row.take()?;
+        let text = text.trim();
+        let old = &self.project.as_ref()?.rows.get(row)?.text;
+        if text.is_empty() || text == old.trim() {
+            return None;
+        }
+        self.apply_row_changes(&[row], None, Some(text.to_string()), false)
+    }
+
+    /// For closing, switching projects and quitting.
+    pub fn save_before_leaving(&mut self) -> bool {
+        self.commit_edit();
+        self.save_project()
+    }
+
     fn filtered_indices(&self) -> Vec<usize> {
         let Some(proj) = &self.project else {
             return Vec::new();
@@ -284,6 +313,7 @@ impl WorkbenchState {
     }
 
     pub fn merge_selected_rows(&mut self) -> Option<String> {
+        self.commit_edit();
         if self.selected_rows.len() < 2 {
             return Some("Select 2 or more lines to merge.".to_string());
         }
@@ -303,7 +333,8 @@ impl WorkbenchState {
         let first = ids[0];
         let mut combined_text = String::new();
         let mut end = proj.rows[first].end;
-        let mut words = Vec::new();
+        // An edited line has no word timings. Partial ones would lose its text when regrouping.
+        let (mut words, mut timed) = (Vec::new(), true);
         for &idx in &ids {
             if let Some(r) = proj.rows.get(idx) {
                 if !combined_text.is_empty() {
@@ -311,12 +342,13 @@ impl WorkbenchState {
                 }
                 combined_text.push_str(r.text.trim());
                 end = end.max(r.end);
+                timed &= !r.words.is_empty() || r.text.trim().is_empty();
                 words.extend_from_slice(&r.words);
             }
         }
         proj.rows[first].text = combined_text;
         proj.rows[first].end = end;
-        proj.rows[first].words = words;
+        proj.rows[first].words = if timed { words } else { Vec::new() };
         proj.rows[first].needs_review = false;
 
         for &idx in ids.iter().skip(1).rev() {
@@ -388,6 +420,7 @@ impl WorkbenchState {
     }
 
     pub fn undo(&mut self) -> Option<String> {
+        self.commit_edit();
         let action = self.undo_stack.pop()?;
         let proj = self.project.as_mut()?;
         match action {
@@ -439,6 +472,7 @@ impl WorkbenchState {
     }
 
     pub fn redo(&mut self) -> Option<String> {
+        self.commit_edit();
         let action = self.redo_stack.pop()?;
         let proj = self.project.as_mut()?;
         match action {
@@ -490,6 +524,7 @@ impl WorkbenchState {
     }
 
     pub fn replace_all_matches(&mut self) -> Option<String> {
+        self.commit_edit();
         let needle = self.search_query.trim().to_string();
         if needle.is_empty() {
             return Some("Enter search text first.".to_string());
@@ -600,16 +635,7 @@ impl WorkbenchState {
         }
 
         // Full-bleed studio workbench
-        // Default-select first row if nothing is selected so contextual actions feel alive on open
-        if self.selected_rows.is_empty() {
-            if let Some(p) = &self.project {
-                if !p.rows.is_empty() {
-                    self.selected_rows.insert(0);
-                    self.anchor_row = Some(0);
-                    self.assign_speaker = p.rows[0].speaker;
-                }
-            }
-        }
+        self.select_only_shown_rows();
 
         // Two equal-height rounded cards with fluid workspace split
         let avail = ui.available_size();
@@ -1141,16 +1167,9 @@ impl WorkbenchState {
                         .map(|r| r.start)
                 });
             if let Some(jump_t) = crate::paint::speaker_timeline(ui, proj, active_time) {
-                if let Some((nearest_idx, _)) = proj
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, a), (_, b)| {
-                        (a.start - jump_t)
-                            .abs()
-                            .partial_cmp(&(b.start - jump_t).abs())
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
+                let distance = |r: usize| (proj.rows[r].start - jump_t).abs();
+                if let Some(nearest_idx) = filtered.iter().copied()
+                    .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
                 {
                     self.selected_rows.clear();
                     self.selected_rows.insert(nearest_idx);
@@ -1305,7 +1324,8 @@ impl WorkbenchState {
                                     Id::new(("row_time", row_idx)),
                                     Sense::click(),
                                 );
-                                ui.label(
+                                // Selectable text takes the clicks on it, so count those as clicks on the line too.
+                                let resp = resp | ui.label(
                                     RichText::new(format_timestamp(start_s))
                                         .monospace()
                                         .size(12.5)
@@ -1334,7 +1354,7 @@ impl WorkbenchState {
                                     Id::new(("row_spk", row_idx)),
                                     Sense::click(),
                                 );
-                                ui.label(
+                                let resp = resp | ui.label(
                                     RichText::new(&spk_name)
                                         .font(FontId::new(
                                             13.5,
@@ -1384,7 +1404,7 @@ impl WorkbenchState {
                                         Id::new(("row_txt", row_idx)),
                                         Sense::click(),
                                     );
-                                    ui.add(
+                                    let resp = resp | ui.add(
                                         egui::Label::new(
                                             RichText::new(&text_str).size(13.5).color(INK),
                                         )
@@ -1441,7 +1461,9 @@ impl WorkbenchState {
 
         // Process table interactions
         if let Some((row_idx, shift, ctrl)) = clicked_row {
-            self.editing_row = None;
+            if let Some(msg) = self.commit_edit() {
+                out_action = Some(WorkbenchAction::StatusMessage(msg));
+            }
             if shift {
                 if let Some(anchor) = self.anchor_row {
                     let a_pos = filtered.iter().position(|&r| r == anchor);
@@ -1477,15 +1499,13 @@ impl WorkbenchState {
         }
 
         if let Some((row_idx, txt)) = start_edit {
+            self.commit_edit();
             self.editing_row = Some((row_idx, txt));
         }
         if let Some((row_idx, new_txt)) = commit_edit {
-            self.editing_row = None;
-            let trimmed = new_txt.trim().to_string();
-            if !trimmed.is_empty() {
-                if let Some(msg) = self.apply_row_changes(&[row_idx], None, Some(trimmed), false) {
-                    out_action = Some(WorkbenchAction::StatusMessage(msg));
-                }
+            self.editing_row = Some((row_idx, new_txt));
+            if let Some(msg) = self.commit_edit() {
+                out_action = Some(WorkbenchAction::StatusMessage(msg));
             }
         }
         if cancel_edit {
@@ -1753,6 +1773,140 @@ mod tests {
 
     fn texts(wb: &WorkbenchState) -> Vec<String> {
         wb.project.as_ref().unwrap().rows.iter().map(|r| r.text.clone()).collect()
+    }
+
+    /// Draws the editor headlessly, then clicks the text `click` when given.
+    fn draw(ctx: &egui::Context, wb: &mut WorkbenchState, player: &mut AudioPlayer, click: Option<&str>) {
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| { wb.show(ui, player); });
+            })
+        };
+        // Fonts and column widths settle over the first passes.
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let Some(click) = click else { return };
+        let shapes = frame(vec![]).shapes;
+        // The transcript is the rightmost place that shows a line.
+        let pos = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == click => Some(t.pos + t.galley.size() / 2.0),
+            _ => None,
+        }).max_by(|a, b| a.x.total_cmp(&b.x)).expect("text is not shown");
+        let button = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+    }
+
+    fn headless() -> (egui::Context, AudioPlayer) {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts_and_theme(&ctx);
+        (ctx, AudioPlayer::new(1.0))
+    }
+
+    /// Reassign, Mark Reviewed and Merge act on the selection, so it must match what is shown.
+    #[test]
+    fn hidden_lines_do_not_stay_selected() {
+        let (ctx, mut player) = headless();
+        let mut wb = bench();
+        wb.selected_rows = [0, 1, 3].into();
+        wb.filter_speaker = Some(1);
+        draw(&ctx, &mut wb, &mut player, None);
+        assert_eq!(wb.selected_rows, [1, 3].into());
+        // With nothing visible selected, the first visible line is the default.
+        wb.filter_speaker = Some(2);
+        draw(&ctx, &mut wb, &mut player, None);
+        assert_eq!((&wb.selected_rows, wb.assign_speaker), (&[2].into(), 2));
+        wb.search_query = "no such text".into();
+        draw(&ctx, &mut wb, &mut player, None);
+        assert!(wb.selected_rows.is_empty());
+    }
+
+    /// The words themselves must react like the rest of the line: click selects, double-click edits.
+    #[test]
+    fn clicking_on_the_words_selects_and_edits_the_line() {
+        for column in ["bye", "00:00:03"] {
+            let (ctx, mut player) = headless();
+            let mut wb = bench();
+            draw(&ctx, &mut wb, &mut player, Some(column));
+            assert_eq!(wb.selected_rows, [3].into(), "{column}");
+        }
+        let (ctx, mut player) = headless();
+        let mut wb = bench();
+        draw(&ctx, &mut wb, &mut player, Some("bye"));
+        draw(&ctx, &mut wb, &mut player, Some("bye"));
+        assert_eq!(wb.editing_row, Some((3, "bye".into())));
+    }
+
+    #[test]
+    fn replace_all_includes_the_line_being_edited() {
+        let mut wb = bench();
+        wb.search_query = "Bob".into();
+        wb.replace_with = "Rob".into();
+        wb.editing_row = Some((0, "hello dear Bob".into()));
+        wb.replace_all_matches();
+        assert!(wb.editing_row.is_none());
+        assert_eq!(texts(&wb)[0], "hello dear Rob");
+    }
+
+    /// Closing, switching projects and quitting all save through here.
+    #[test]
+    fn saving_before_leaving_keeps_a_half_typed_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("call.verbatim.json");
+        let mut wb = bench();
+        wb.project.as_mut().unwrap().path = Some(path.clone());
+        wb.editing_row = Some((3, "bye for now".into()));
+        assert!(wb.save_before_leaving());
+        assert_eq!(Project::load(&path).unwrap().rows[3].text, "bye for now");
+    }
+
+    #[test]
+    fn undo_while_typing_takes_back_only_the_typed_edit() {
+        let mut wb = bench();
+        wb.apply_row_changes(&[1], None, Some("earlier".into()), false);
+        wb.editing_row = Some((0, "typed".into()));
+        wb.undo();
+        assert_eq!(texts(&wb)[..2], ["hello Bob", "earlier"]);
+        wb.redo();
+        assert_eq!(texts(&wb)[..2], ["typed", "earlier"]);
+    }
+
+    #[test]
+    fn clicking_another_line_keeps_the_typed_edit() {
+        let (ctx, mut player) = headless();
+        let mut wb = bench();
+        wb.editing_row = Some((0, "hello Robert".into()));
+        draw(&ctx, &mut wb, &mut player, Some("bye"));
+        assert!(wb.editing_row.is_none());
+        assert_eq!(texts(&wb)[0], "hello Robert");
+        assert_eq!(wb.selected_rows, [3].into());
+        // Looking at a line without changing it adds nothing to undo.
+        let undo = wb.undo_stack.len();
+        wb.editing_row = Some((1, "hello Bob".into()));
+        draw(&ctx, &mut wb, &mut player, Some("bye"));
+        assert_eq!(wb.undo_stack.len(), undo);
+    }
+
+    /// Regrouping can rebuild a line from its words, so they must cover all of its text.
+    #[test]
+    fn merging_an_edited_line_drops_the_partial_words() {
+        let mut wb = bench();
+        wb.apply_row_changes(&[0], None, Some("changed".into()), false);
+        wb.selected_rows = [0, 1].into();
+        wb.merge_selected_rows();
+        assert!(wb.project.as_ref().unwrap().rows[0].words.is_empty());
+        wb.selected_rows = [1, 2].into();
+        wb.merge_selected_rows();
+        assert_eq!(wb.project.as_ref().unwrap().rows[1].words.len(), 2);
     }
 
     #[test]

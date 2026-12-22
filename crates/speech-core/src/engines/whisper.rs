@@ -173,57 +173,14 @@ where
 
             let mut words = Vec::new();
             if cfg.word_timestamps {
-                let n_tok = seg.n_tokens();
-                let mut cur_word = String::new();
-                let mut cur_start = start;
-                let mut cur_end = end;
-                let mut cur_prob = 0.0f32;
-                let mut cur_tok_count = 0usize;
-
-                for t_idx in 0..n_tok {
-                    let Some(tok) = seg.get_token(t_idx) else {
-                        continue;
-                    };
-                    let piece = tok.to_str_lossy().unwrap_or_default().to_string();
-                    if piece.starts_with("[_") || piece.starts_with("<|") {
-                        continue;
-                    }
-                    let td = tok.token_data();
-                    let t_start = offset_secs + (td.t0 as f64 / 100.0);
-                    let t_end = offset_secs + (td.t1 as f64 / 100.0).max(td.t0 as f64 / 100.0 + 0.02);
-
-                    if (piece.starts_with(' ') || piece.starts_with('\t')) && !cur_word.is_empty() {
-                        words.push(WordTiming {
-                            start: cur_start,
-                            end: cur_end.max(cur_start + 0.03),
-                            text: cur_word.trim().to_string(),
-                            probability: Some(cur_prob / cur_tok_count.max(1) as f32),
-                        });
-                        cur_word.clear();
-                        cur_start = t_start;
-                        cur_end = t_end;
-                        cur_prob = td.p;
-                        cur_tok_count = 1;
-                    } else if cur_word.is_empty() {
-                        cur_start = t_start;
-                        cur_end = t_end;
-                        cur_prob = td.p;
-                        cur_tok_count = 1;
-                    } else {
-                        cur_end = cur_end.max(t_end);
-                        cur_prob += td.p;
-                        cur_tok_count += 1;
-                    }
-                    cur_word.push_str(&piece);
-                }
-                if !cur_word.trim().is_empty() {
-                    words.push(WordTiming {
-                        start: cur_start,
-                        end: cur_end.max(cur_start + 0.03),
-                        text: cur_word.trim().to_string(),
-                        probability: Some(cur_prob / cur_tok_count.max(1) as f32),
-                    });
-                }
+                let tokens = (0..seg.n_tokens()).filter_map(|i| {
+                    let token = seg.get_token(i)?;
+                    let data = token.token_data();
+                    let t_start = data.t0 as f64 / 100.0;
+                    let t_end = (data.t1 as f64 / 100.0).max(t_start + 0.02);
+                    Some((token.to_bytes().unwrap_or_default(), offset_secs + t_start, offset_secs + t_end, data.p))
+                });
+                words = words_from_tokens(tokens);
             }
 
             if words.is_empty() {
@@ -264,12 +221,67 @@ where
     })
 }
 
+/// Joins Whisper's tokens (text, start, end, probability) into timed words.
+fn words_from_tokens<'a>(tokens: impl Iterator<Item = (&'a [u8], f64, f64, f32)>) -> Vec<WordTiming> {
+    struct Word {
+        // One character can span several tokens, so decode only complete words.
+        text: Vec<u8>,
+        start: f64,
+        end: f64,
+        probability: f32,
+        tokens: usize,
+    }
+    let mut words: Vec<Word> = Vec::new();
+    for (piece, start, end, probability) in tokens {
+        if piece.starts_with(b"[_") || piece.starts_with(b"<|") {
+            continue;
+        }
+        match words.last_mut() {
+            Some(word) if !piece.starts_with(b" ") && !piece.starts_with(b"\t") => {
+                word.text.extend_from_slice(piece);
+                word.end = word.end.max(end);
+                word.probability += probability;
+                word.tokens += 1;
+            }
+            _ => words.push(Word { text: piece.to_vec(), start, end, probability, tokens: 1 }),
+        }
+    }
+    words
+        .into_iter()
+        .filter_map(|word| {
+            let text = String::from_utf8_lossy(&word.text).trim().to_string();
+            (!text.is_empty()).then(|| WordTiming {
+                start: word.start,
+                end: word.end.max(word.start + 0.03),
+                text,
+                probability: Some(word.probability / word.tokens as f32),
+            })
+        })
+        .collect()
+}
+
+/// Whisper splits one Japanese, Cyrillic or emoji character across several tokens.
+#[test]
+fn characters_split_across_tokens_stay_whole() {
+    let mut tokens: Vec<(&[u8], f64, f64, f32)> = vec![(b"[_BEG_]", 0.0, 0.0, 1.0)];
+    let text = " Привет 会議👍 ok";
+    // The worst case: every byte is its own token.
+    for (i, byte) in text.as_bytes().chunks(1).enumerate() {
+        tokens.push((byte, i as f64, i as f64 + 1.0, 0.5));
+    }
+    tokens.push((b"<|endoftext|>", 99.0, 99.0, 1.0));
+    let words = words_from_tokens(tokens.into_iter());
+    assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Привет", "会議👍", "ok"]);
+    assert_eq!((words[0].start, words[2].end), (0.0, text.len() as f64));
+    assert!(words.iter().all(|w| w.probability == Some(0.5)));
+}
+
 fn is_whisper_hallucination(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "[blank_audio]" | "(blank audio)" | "[silence]" | "(silence)" | "[music]" | "thank you."
-    ) && lower.starts_with('[')
+        "[blank_audio]" | "(blank audio)" | "[silence]" | "(silence)" | "[music]"
+    )
 }
 
 pub fn estimate_word_timings(text: &str, start: f64, end: f64) -> Vec<WordTiming> {
@@ -293,4 +305,14 @@ pub fn estimate_word_timings(text: &str, start: f64, end: f64) -> Vec<WordTiming
         t = w_end;
     }
     out
+}
+
+#[test]
+fn only_silence_markers_are_dropped() {
+    for marker in ["[BLANK_AUDIO]", "(silence)", "(blank audio)", " [Music] "] {
+        assert!(is_whisper_hallucination(marker), "{marker}");
+    }
+    for speech in ["Thank you.", "Silence!", "(laughs)"] {
+        assert!(!is_whisper_hallucination(speech), "{speech}");
+    }
 }

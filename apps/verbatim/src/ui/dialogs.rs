@@ -6,7 +6,7 @@ use crate::models::{model_ready, AsrBackend};
 use crate::storage::{AppSettings, TranscriptionJobRecord};
 use crate::theme::{self, muted, primary_button, secondary_button, semibold};
 use egui::{Context, Margin, RichText, TextEdit, Vec2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct NewTranscriptionDialog {
     pub open: bool,
@@ -28,6 +28,7 @@ pub struct NewTranscriptionDialog {
     pub initial_prompt: String,
     pub ffmpeg_available: bool,
     pub merge_as_tracks: bool,
+    error: Option<String>,
 }
 
 impl NewTranscriptionDialog {
@@ -65,6 +66,7 @@ impl NewTranscriptionDialog {
             initial_prompt: settings.default_initial_prompt.clone(),
             ffmpeg_available,
             merge_as_tracks: false,
+            error: None,
         }
     }
 
@@ -88,12 +90,18 @@ impl NewTranscriptionDialog {
                 };
                 return Some(format!("{prefix}{reason}"));
             }
+            if self.merge_as_tracks {
+                continue;
+            }
             if file.empty() {
                 return Some(format!("{prefix}Select at least one audio track."));
             }
             if file.needs_ffmpeg() {
                 return Some(format!("{prefix}A selected track requires FFmpeg. Download it in Models → Add-ons."));
             }
+        }
+        if self.merge_as_tracks && self.merged_tracks.as_ref().is_some_and(FileTracks::empty) {
+            return Some("Select at least one audio track.".into());
         }
         if self.diarize && self.separation == crate::compute::Separation::Detailed {
             if self.backend == AsrBackend::OpenAiApi {
@@ -107,6 +115,46 @@ impl NewTranscriptionDialog {
             return Some("Download a transcription model in Models before starting.".into());
         }
         None
+    }
+
+    fn new_job(&self, title: String, path: &Path, tracks: &FileTracks, settings: &AppSettings) -> TranscriptionJobRecord {
+        let mut job = TranscriptionJobRecord::new(title, path.to_string_lossy().to_string(), settings);
+        job.backend = self.backend;
+        job.model_id = self.model_id.clone();
+        job.language = self.language.clone();
+        job.task_translate = self.translate;
+        job.diarize = self.diarize;
+        job.separation = self.separation;
+        job.speaker_count = self.speaker_count;
+        tracks.apply(&mut job);
+        job.mic_label = self.mic_label.clone();
+        job.use_vad = self.use_vad;
+        job.initial_prompt = self.initial_prompt.clone();
+        job
+    }
+
+    /// One job per file, or a single job for the combined files.
+    fn jobs(&mut self, settings: &AppSettings) -> Result<Vec<TranscriptionJobRecord>, String> {
+        let title = self.title.trim();
+        if let (true, Some(merged)) = (self.merge_as_tracks, &self.merged_tracks) {
+            let combined = find_ffmpeg(&settings.ffmpeg_override)
+                .ok_or_else(|| anyhow::anyhow!("FFmpeg was not found."))
+                .and_then(|ffmpeg| crate::url_import::combine_files(&ffmpeg, &self.files))
+                .map_err(|e| format!("Couldn't combine the files. {e}"))?;
+            let title = if title.is_empty() { "Combined Recording" } else { title };
+            let job = self.new_job(title.to_string(), &combined.path, merged, settings);
+            // Removed once transcribed, like a downloaded file.
+            self.download = Some(combined);
+            return Ok(vec![job]);
+        }
+        Ok(self.files.iter().zip(&self.tracks).enumerate().map(|(i, (file, tracks))| {
+            let title = if self.files.len() == 1 && !title.is_empty() {
+                title.to_string()
+            } else {
+                file.file_stem().and_then(|s| s.to_str()).map_or_else(|| format!("Recording {}", i + 1), str::to_string)
+            };
+            self.new_job(title, file, tracks, settings)
+        }).collect())
     }
 
     pub fn show(&mut self, ctx: &Context, settings: &AppSettings) -> Option<Vec<TranscriptionJobRecord>> {
@@ -228,7 +276,10 @@ impl NewTranscriptionDialog {
                                     theme::styled_checkbox(ui, &mut self.diarize, "Separate Speakers");
                                     if self.diarize {
                                         ui.add_space(8.0);
-                                        let multiple = self.tracks.iter().any(|f| f.main_count() > 1);
+                                        let multiple = match &self.merged_tracks {
+                                            Some(merged) if self.merge_as_tracks => merged.main_count() > 1,
+                                            _ => self.tracks.iter().any(|f| f.main_count() > 1),
+                                        };
                                         ui.label(muted(if multiple { "Per track (0=auto)" } else { "Total (0=auto)" }));
                                         ui.add(egui::DragValue::new(&mut self.speaker_count).range(0..=20));
                                     }
@@ -255,7 +306,7 @@ impl NewTranscriptionDialog {
                             });
                     });
                 let problem = self.problem();
-                if let Some(message) = &problem {
+                if let Some(message) = problem.as_ref().or(self.error.as_ref()) {
                     ui.add_space(8.0);
                     ui.label(RichText::new(message).color(theme::YELLOW));
                 }
@@ -264,88 +315,13 @@ impl NewTranscriptionDialog {
                         .add_enabled(problem.is_none(), primary_button("Start Transcription").min_size(Vec2::new(150.0, 36.0)))
                         .clicked()
                     {
-                    let mut jobs = Vec::new();
-                    if self.merge_as_tracks && self.files.len() >= 2 {
-                        if let Some(ffmpeg) = find_ffmpeg(&settings.ffmpeg_override) {
-                            let merged_path = std::env::temp_dir().join(format!(
-                                "verbatim-merged-{}.mkv",
-                                uuid::Uuid::new_v4()
-                            ));
-                            let mut cmd = std::process::Command::new(ffmpeg);
-                            #[cfg(windows)]
-                            {
-                                use std::os::windows::process::CommandExt;
-                                cmd.creation_flags(0x08000000);
+                        match self.jobs(settings) {
+                            Ok(jobs) => {
+                                submitted = Some(jobs);
+                                should_close = true;
                             }
-                            cmd.args(["-nostdin", "-v", "error", "-y"]);
-                            for f in &self.files {
-                                cmd.arg("-i").arg(f);
-                            }
-                            for idx in 0..self.files.len() {
-                                cmd.args(["-map", &format!("{idx}:a:0")]);
-                            }
-                            cmd.args(["-c:a", "copy"]).arg(&merged_path);
-                            if cmd.status().is_ok_and(|s| s.success()) {
-                                let job_title = if !self.title.trim().is_empty() {
-                                    self.title.trim().to_string()
-                                } else {
-                                    "Combined Recording".to_string()
-                                };
-                                let mut job = TranscriptionJobRecord::new(
-                                    job_title,
-                                    merged_path.to_string_lossy().to_string(),
-                                    settings,
-                                );
-                                job.backend = self.backend;
-                                job.model_id = self.model_id.clone();
-                                job.language = self.language.clone();
-                                job.task_translate = self.translate;
-                                job.diarize = self.diarize;
-                                job.separation = self.separation;
-                                job.speaker_count = self.speaker_count;
-                                if let Some(merged) = &self.merged_tracks {
-                                    merged.apply(&mut job);
-                                } else {
-                                    job.audio_tracks = (0..self.files.len()).collect();
-                                }
-                                job.mic_label = self.mic_label.clone();
-                                job.use_vad = self.use_vad;
-                                job.initial_prompt = self.initial_prompt.clone();
-                                jobs.push(job);
-                            }
+                            Err(error) => self.error = Some(error),
                         }
-                    }
-                    if jobs.is_empty() {
-                        for (idx, file) in self.files.iter().enumerate() {
-                            let job_title = if self.files.len() == 1 && !self.title.trim().is_empty() {
-                                self.title.trim().to_string()
-                            } else {
-                                file.file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or(&format!("Recording {}", idx + 1))
-                                    .to_string()
-                            };
-                            let mut job = TranscriptionJobRecord::new(
-                                job_title,
-                                file.to_string_lossy().to_string(),
-                                settings,
-                            );
-                            job.backend = self.backend;
-                            job.model_id = self.model_id.clone();
-                            job.language = self.language.clone();
-                            job.task_translate = self.translate;
-                            job.diarize = self.diarize;
-                            job.separation = self.separation;
-                            job.speaker_count = self.speaker_count;
-                            self.tracks[idx].apply(&mut job);
-                            job.mic_label = self.mic_label.clone();
-                            job.use_vad = self.use_vad;
-                            job.initial_prompt = self.initial_prompt.clone();
-                            jobs.push(job);
-                        }
-                    }
-                    submitted = Some(jobs);
-                    should_close = true;
                 }
                 if ui
                     .add(secondary_button("Cancel").min_size(Vec2::new(90.0, 36.0)))
@@ -548,4 +524,39 @@ impl NvidiaPackDialog {
         }
         choice
     }
+}
+
+/// Combining used to fall back to separate projects without a word, and left a copy of
+/// every recording in the temp folder.
+#[test]
+fn combining_files_makes_one_job_or_says_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = ["ann.wav", "bo.wav"].into_iter().map(|name| {
+        let path = dir.path().join(name);
+        crate::audio::write_wav_16k(&path, &vec![0.1; 16_000]).unwrap();
+        path
+    }).collect();
+    let broken = dir.path().join("ffmpeg.exe");
+    std::fs::write(&broken, "not a program").unwrap();
+    let mut settings = AppSettings { ffmpeg_override: broken.display().to_string(), ..Default::default() };
+    let mut dialog = NewTranscriptionDialog::open_for_files(files, &settings);
+    dialog.title = "Call".into();
+    assert_eq!(dialog.jobs(&settings).unwrap().len(), 2);
+    dialog.merge_as_tracks = true;
+    assert!(dialog.jobs(&settings).unwrap_err().starts_with("Couldn't combine the files."));
+    assert!(dialog.download.is_none());
+
+    settings.ffmpeg_override.clear();
+    if find_ffmpeg("").is_none() {
+        eprintln!("skipped the FFmpeg part: not installed");
+        return;
+    }
+    let jobs = dialog.jobs(&settings).unwrap();
+    assert_eq!((jobs.len(), jobs[0].title.as_str()), (1, "Call"));
+    assert_eq!(jobs[0].audio_tracks.len() + usize::from(jobs[0].mic_track.is_some()), 2);
+    let combined = PathBuf::from(&jobs[0].source_path);
+    assert_eq!(crate::audio::probe_audio_tracks(&combined, "").len(), 2);
+    // Closing the dialog without starting removes the combined copy.
+    drop(dialog);
+    assert!(!combined.exists() && !combined.parent().unwrap().exists());
 }

@@ -49,6 +49,30 @@ pub struct DiarizeCache {
     pub embeddings: Vec<Vec<f32>>,
 }
 
+impl DiarizeCache {
+    /// Reads a saved cache. `None` means the voices must be found again from the audio:
+    /// the file is missing, damaged, or has no embeddings, as after automatic detection.
+    pub fn load(path: &std::path::Path) -> Option<Self> {
+        let cache: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let labels = cache.num_chunks.checked_mul(cache.num_frames)?.checked_mul(cache.num_local_speakers)?;
+        let dims = cache.embeddings.first()?.len();
+        (cache.embeddings.len() == cache.chunk_speaker_pairs.len()
+            && cache.embeddings.iter().all(|e| e.len() == dims)
+            && cache.labels_flat.len() >= labels
+            && cache.sample_rate > 0
+            && cache.receptive_field_shift > 0)
+            .then_some(cache)
+    }
+
+    /// Saves the cache for later regrouping, unless there is nothing to reuse.
+    pub fn save(&self, path: &std::path::Path) -> Result<()> {
+        if !self.embeddings.is_empty() {
+            std::fs::write(path, serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+}
+
 /// Runs Pyannote Segmentation 3.0 + WeSpeaker ResNet34-LM in pure Rust via ONNX Runtime.
 /// Returns both the clustered speaker spans and a reusable `DiarizeCache` for instant re-clustering!
 pub fn diarize_audio<F>(
@@ -397,6 +421,11 @@ where
 /// Keep fresh transcription and cached regrouping consistent.
 pub const DEFAULT_VOICE_DISTANCE: f32 = 0.50;
 
+/// Everything said by one voice. Asking for a single voice needs no embeddings or audio.
+pub fn one_voice() -> Vec<SpeakerSpan> {
+    vec![SpeakerSpan { start: 0.0, end: f64::INFINITY, speaker: 0 }]
+}
+
 /// Instant re-clustering from a cached `DiarizeCache` (used both after diarization and for "Voice Count").
 pub fn cluster_from_cache(
     cache: &DiarizeCache,
@@ -581,9 +610,11 @@ pub fn group_words_with_speakers(
                     k += 1;
                 }
 
-                let best = hits
-                    .iter()
-                    .max_by(|x, y| x.1.partial_cmp(y.1).unwrap_or(std::cmp::Ordering::Equal));
+                // Overlapping voices often tie. Stay with the person already talking, so the
+                // same call is always labeled the same way.
+                let current = rows.last().map(|r| r.speaker);
+                let rank = |spk: usize| (Some(spk + speaker_offset) == current, std::cmp::Reverse(spk));
+                let best = hits.iter().max_by(|x, y| x.1.total_cmp(y.1).then_with(|| rank(*x.0).cmp(&rank(*y.0))));
                 let (mut key, best_ov) = match best {
                     Some((&spk, &ov)) => (spk + speaker_offset, ov),
                     None => (speaker_offset, -1.0),
@@ -931,4 +962,23 @@ fn replay_voice_cache() -> Result<()> {
     }
     assert!(!voices.is_empty());
     Ok(())
+}
+
+/// Both voices cover the whole word when they talk over each other. The same call must
+/// not be labeled differently each time it is regrouped.
+#[test]
+fn overlapping_voices_are_labeled_the_same_every_time() {
+    let spans = [(0.0, 10.0, 1), (2.0, 6.0, 0)].map(|(start, end, speaker)| SpeakerSpan { start, end, speaker });
+    let words: Vec<WordTiming> = (0..20)
+        .map(|i| WordTiming { start: i as f64 * 0.4, end: i as f64 * 0.4 + 0.2, text: format!("w{i}"), probability: None })
+        .collect();
+    let labels = || -> Vec<(usize, String)> {
+        group_words_with_speakers(&words, "audio", Some(&spans), 0).into_iter().map(|r| (r.speaker, r.text)).collect()
+    };
+    let first = labels();
+    for _ in 0..40 {
+        assert_eq!(labels(), first);
+    }
+    // The person already talking keeps the words both voices cover.
+    assert!(first.iter().all(|(speaker, _)| *speaker == 1), "{first:?}");
 }

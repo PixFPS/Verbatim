@@ -1,4 +1,4 @@
-use crate::project::export::{export_project, render_subtitles, resize_rows, ExportFormat, ExportOptions};
+use crate::project::export::{export_project, render_markdown, render_subtitles, resize_rows, ExportFormat, ExportOptions};
 use crate::project::{format_timestamp, Project};
 use crate::theme::{
     muted, panel_frame, primary_button, secondary_button, semibold, INK, MUTED, YELLOW,
@@ -132,20 +132,24 @@ pub fn show_export_view(
                     ui.add_space(14.0);
                     ui.label(semibold("Content").color(INK));
                     ui.add_space(8.0);
-                    crate::theme::styled_checkbox(
-                        ui,
-                        &mut opts.include_speakers,
-                        "Include Speaker Names",
-                    );
+                    let is_json = opts.format == ExportFormat::Json;
+                    ui.add_enabled_ui(!is_json, |ui| {
+                        crate::theme::styled_checkbox(
+                            ui,
+                            &mut opts.include_speakers,
+                            "Include Speaker Names",
+                        )
+                        .on_disabled_hover_text("JSON always includes names so Verbatim can open it again");
+                    });
                     ui.add_space(4.0);
                     let is_sub = matches!(opts.format, ExportFormat::Srt | ExportFormat::Vtt);
-                    ui.add_enabled_ui(!is_sub, |ui| {
+                    ui.add_enabled_ui(!is_sub && !is_json, |ui| {
                         crate::theme::styled_checkbox(
                             ui,
                             &mut opts.include_timestamps,
                             "Include Timestamps",
                         )
-                        .on_disabled_hover_text("SRT and VTT always include cue timestamps");
+                        .on_disabled_hover_text(if is_json { "JSON always includes timestamps so Verbatim can open it again" } else { "SRT and VTT always include cue timestamps" });
                     });
 
                     if is_sub {
@@ -348,17 +352,7 @@ fn build_preview_text(proj: &Project, opts: &ExportOptions, limit: usize) -> Str
             out = render_subtitles(proj, &source_rows, opts);
         }
         ExportFormat::Markdown => {
-            out.push_str(&format!("# {}\n\n", proj.title));
-            for r in &source_rows {
-                if opts.include_timestamps {
-                    out.push_str(&format!("`{}` ", format_timestamp(r.start)));
-                }
-                if opts.include_speakers {
-                    out.push_str(&format!("**{}:** ", proj.speaker_label(r.speaker)));
-                }
-                out.push_str(&r.text);
-                out.push_str("\n\n");
-            }
+            out = render_markdown(proj, &source_rows, opts);
         }
         _ => {
             for r in &source_rows {

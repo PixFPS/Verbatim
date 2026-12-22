@@ -230,6 +230,7 @@ pub struct VerbatimApp {
 
     // Status footer
     status_line: String,
+    notice: Notice,
     reclustering: Option<(PathBuf, Vec<u8>)>,
     screenshot_path: Option<PathBuf>,
     screenshot_frames: u32,
@@ -390,6 +391,7 @@ impl VerbatimApp {
             url_import_rx: None,
             custom_import_rx: None,
             status_line,
+            notice: Notice::default(),
             reclustering: None,
             screenshot_path,
             screenshot_frames: 0,
@@ -526,7 +528,7 @@ impl VerbatimApp {
 
     /// Saves and closes the open project. Returns false if saving failed.
     fn close_project(&mut self) -> bool {
-        if !self.workbench.save_project() {
+        if !self.workbench.save_before_leaving() {
             self.status_line = format!(
                 "Couldn't save the project, so it's still open: {}",
                 self.workbench.save_status
@@ -611,7 +613,7 @@ impl VerbatimApp {
     }
 
     fn open_project_path(&mut self, path: PathBuf) {
-        if !self.workbench.save_project() {
+        if !self.workbench.save_before_leaving() {
             self.status_line = format!("Could not switch projects. {}", self.workbench.save_status);
             return;
         }
@@ -635,10 +637,7 @@ impl VerbatimApp {
             .set_title("Import Audio or Video")
             .add_filter(
                 "Media Files",
-                &[
-                    "mp4", "mkv", "wav", "mp3", "m4a", "flac", "ogg", "aac", "opus", "webm",
-                    "mov", "avi",
-                ],
+                crate::worker::MEDIA_EXTENSIONS,
             )
             .pick_files()
         {
@@ -1053,6 +1052,10 @@ impl eframe::App for VerbatimApp {
         self.poll_nvidia_detection();
         self.poll_url_import();
         self.poll_custom_import();
+        if self.tab != ActiveTab::Review {
+            // Export must include a line left open in Review.
+            self.workbench.commit_edit();
+        }
 
         // Global shortcuts
         if !ctx.wants_keyboard_input() {
@@ -1358,7 +1361,11 @@ impl eframe::App for VerbatimApp {
 
                         ui.add_space(10.0);
                         // Center: Now Playing or idle hint
-                        if let Some(meta) = &self.player.last_meta {
+                        let notice = self.notice.recent(&self.status_line, ui.input(|i| i.time)).filter(|_| !self.player.is_playing());
+                        if let Some(notice) = notice {
+                            ui.add(egui::Label::new(muted(notice)).truncate()).on_hover_text(notice);
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                        } else if let Some(meta) = &self.player.last_meta {
                             let dot = if self.player.is_playing() { "●" } else { "○" };
                             ui.label(
                                 RichText::new(format!(
@@ -1759,7 +1766,7 @@ impl eframe::App for VerbatimApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.player.stop();
         self.recorder.stop();
-        self.workbench.save_project();
+        self.workbench.save_before_leaving();
         self.settings.playback_speed = self.player.speed;
         let _ = self.storage.save_settings(&self.settings);
     }
@@ -1868,6 +1875,44 @@ fn sidebar_engine_row(ui: &mut egui::Ui, name: &str, sub: &str, sub_color: Color
     p.galley(egui::pos2(left, top), name, INK);
     p.galley(egui::pos2(left, sub_top), sub, sub_color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The status line while a project is open: a result such as a failed regroup replaces the
+/// idle hint for a few seconds. Progress and the project path show elsewhere already.
+#[derive(Default)]
+struct Notice {
+    last_line: String,
+    text: String,
+    since: f64,
+}
+
+impl Notice {
+    const SECONDS: f64 = 10.0;
+
+    fn recent(&mut self, line: &str, now: f64) -> Option<&str> {
+        if self.last_line != line {
+            self.last_line = line.to_string();
+            // A running job reports progress constantly. That must not hide a result.
+            if line != "Ready" && !line.starts_with("Processing  /") && !line.starts_with("Project  /") {
+                self.text = line.to_string();
+                self.since = now;
+            }
+        }
+        (!self.text.is_empty() && now - self.since < Self::SECONDS).then_some(self.text.as_str())
+    }
+}
+
+#[test]
+fn results_show_for_a_while_over_an_open_project() {
+    let mut notice = Notice::default();
+    assert_eq!(notice.recent("Project  /  call.verbatim.json", 1.0), None);
+    let failed = "Voice clustering failed: no audio";
+    assert_eq!(notice.recent(failed, 5.0), Some(failed));
+    assert_eq!(notice.recent(failed, 14.0), Some(failed));
+    assert_eq!(notice.recent(failed, 15.0), None);
+    assert_eq!(notice.recent("Processing  /  40%", 16.0), None);
+    assert_eq!(notice.recent(failed, 17.0), Some(failed));
+    assert_eq!(notice.recent("Processing  /  41%", 18.0), Some(failed));
 }
 
 fn ellipsize_middle(s: &str, max_chars: usize) -> String {

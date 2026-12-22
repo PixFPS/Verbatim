@@ -34,6 +34,32 @@ pub fn finish_download(path: &Path) {
     }
 }
 
+/// Joins the first audio track of each file into one multi-track file, without re-encoding.
+pub fn combine_files(ffmpeg: &Path, files: &[PathBuf]) -> Result<Download> {
+    let dest = std::env::temp_dir().join("verbatim_url_imports");
+    fs::create_dir_all(&dest)?;
+    let folder = tempfile::tempdir_in(dest)?;
+    let path = folder.path().join("combined.mkv");
+    let mut cmd = Command::new(ffmpeg);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args(["-nostdin", "-v", "error", "-y"]);
+    for file in files {
+        cmd.arg("-i").arg(file);
+    }
+    for index in 0..files.len() {
+        cmd.args(["-map", &format!("{index}:a:0")]);
+    }
+    let output = cmd.args(["-c:a", "copy"]).arg(&path).output().context("FFmpeg could not start")?;
+    if !output.status.success() {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        bail!("{}", errors.lines().last().unwrap_or("FFmpeg stopped unexpectedly."));
+    }
+    Ok(Download { path, folder })
+}
+
 pub fn spawn(url: String, ffmpeg_override: String, ctx: egui::Context) -> Receiver<ImportResult> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

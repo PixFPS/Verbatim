@@ -259,6 +259,10 @@ fn merge_into_asr_chunks(
                     continue;
                 }
             }
+            // Padded regions overlap at short pauses. Cut there, or both chunks repeat the word.
+            if let Some(last) = merged.last_mut() {
+                last.end_sample = last.end_sample.min(s);
+            }
             merged.push(SpeechChunk {
                 start_sample: s,
                 end_sample: cur_end,
@@ -282,4 +286,40 @@ fn energy_vad_hears_no_speech_in_silence_and_finds_a_burst() {
     assert_eq!(spans.len(), 1, "{:?}", spans.iter().map(|c| (c.start_sample, c.end_sample)).collect::<Vec<_>>());
     assert!(spans[0].start_sample <= sr * 4 && spans[0].end_sample >= sr * 5);
     assert!(spans[0].end_sample - spans[0].start_sample < sr * 2);
+}
+
+/// Padded speech regions overlap at short pauses. Two chunks sharing that audio would
+/// both transcribe a word spoken there.
+#[test]
+fn asr_chunks_never_share_audio() {
+    let sr = TARGET_SAMPLE_RATE as usize;
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as usize
+    };
+    for case in 0..500 {
+        let (mut spans, mut at) = (Vec::new(), 0);
+        for _ in 0..1 + next() % 12 {
+            let end = at + sr / 2 + next() % (35 * sr);
+            spans.push(SpeechChunk { start_sample: at, end_sample: end });
+            // Up to 0.47 s of overlap, or a gap.
+            at = end - 7_500 + next() % (4 * sr);
+        }
+        let total = spans.last().unwrap().end_sample;
+        let chunks = merge_into_asr_chunks(&spans, total, 28.0);
+        for pair in chunks.windows(2) {
+            assert!(pair[0].end_sample <= pair[1].start_sample, "case {case}: {pair:?}");
+        }
+        for chunk in &chunks {
+            assert!(chunk.start_sample < chunk.end_sample && chunk.end_sample - chunk.start_sample <= 28 * sr, "case {case}: {chunk:?}");
+        }
+        for span in &spans {
+            for sample in [span.start_sample, (span.start_sample + span.end_sample) / 2, span.end_sample - 1] {
+                assert!(chunks.iter().any(|c| (c.start_sample..c.end_sample).contains(&sample)), "case {case}: lost {sample}");
+            }
+        }
+    }
 }

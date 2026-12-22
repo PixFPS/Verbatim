@@ -305,12 +305,17 @@ impl Project {
                     ])
                 })
                 .collect();
-            let obj = serde_json::json!({
+            let mut obj = serde_json::json!({
                 "title": self.title,
                 "expected": self.expected_speakers,
                 "names": self.names,
                 "rows": compact_rows,
             });
+            for (key, value) in [("model_name", &self.model_name), ("language", &self.language)] {
+                if let Some(value) = value {
+                    obj[key] = value.as_str().into();
+                }
+            }
             serde_json::to_string(&obj)?
         } else {
             serde_json::to_string_pretty(self)?
@@ -738,5 +743,19 @@ fn every_voice_used_by_a_line_is_listed() -> Result<()> {
     let export = dir.path().join("many.json");
     fs::write(&export, format!("[{}]", rows.join(",")))?;
     assert!(Project::open_or_import(&export).is_err());
+    Ok(())
+}
+
+#[test]
+fn editing_a_voicedesk_project_keeps_its_model_and_language() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("call.vdesk");
+    fs::write(&path, r#"{"title":"t","expected":1,"names":["A"],"model_name":"M","language":"de","rows":[[0,1,"hi",0,"audio",false]]}"#)?;
+    let mut project = Project::load(&path)?;
+    project.rows[0].text = "edited".into();
+    project.save()?;
+    let saved = Project::load(&path)?;
+    assert_eq!((saved.model_name.as_deref(), saved.language.as_deref()), (Some("M"), Some("de")));
+    assert_eq!(saved.rows[0].text, "edited");
     Ok(())
 }

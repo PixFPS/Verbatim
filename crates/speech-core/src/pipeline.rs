@@ -7,7 +7,7 @@
 //! named after `source`, so it can be regrouped later.
 use crate::{
     compute::Separation,
-    diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, DiarizeCache, SpeakerSpan},
+    diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, one_voice, DiarizeCache, SpeakerSpan},
     engines::{transcribe_audio, whisper::estimate_word_timings, TranscriptionConfig},
     types::{TranscriptRow, WordTiming},
 };
@@ -123,9 +123,7 @@ pub fn process_track(
                 serde_json::to_vec(&repairs)?,
             )?;
         }
-        if !cache.embeddings.is_empty() {
-            std::fs::write(cache_path(dir, source), serde_json::to_vec(&cache)?)?;
-        }
+        cache.save(&cache_path(dir, source))?;
         let rows = crate::separation::rows(dir, source, &words, &spans, 0)?;
         voices = spans;
         rows
@@ -168,14 +166,10 @@ pub fn regroup_track(
         return Ok((Vec::new(), Vec::new()));
     }
     let cache_file = cache_path(dir, source);
-    let cached = if cache_file.exists() {
-        let cache: DiarizeCache = serde_json::from_slice(&std::fs::read(&cache_file)?)?;
-        (!cache.embeddings.is_empty()).then_some(cache)
-    } else {
-        None
-    };
-    let spans = if let Some(cache) = cached {
+    let spans = if let Some(cache) = DiarizeCache::load(&cache_file) {
         cluster_from_cache(&cache, count, DEFAULT_VOICE_DISTANCE)?
+    } else if count == 1 {
+        one_voice()
     } else {
         let samples = crate::audio::decode_wav_to_16k_mono(&audio()?)?;
         match diarize_audio(
@@ -187,9 +181,7 @@ pub fn regroup_track(
             |_, _| {},
         ) {
             Ok((spans, cache)) => {
-                if !cache.embeddings.is_empty() {
-                    std::fs::write(cache_file, serde_json::to_vec(&cache)?)?;
-                }
+                cache.save(&cache_file)?;
                 spans
             }
             // Same as process_track: a silent track keeps its lines as one voice, flagged.

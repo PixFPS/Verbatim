@@ -1,5 +1,5 @@
 use crate::audio::{extract_track_to_wav, write_wav_16k, TARGET_SAMPLE_RATE};
-use crate::diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, group_words_with_speakers, DiarizeCache};
+use crate::diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, one_voice, group_words_with_speakers, DiarizeCache};
 use crate::engines::{transcribe_audio, TranscriptionConfig};
 use speech_core::pipeline::{process_track, regroup_track, TrackOptions};
 use crate::models::download::{download_model, DownloadProgress};
@@ -153,14 +153,24 @@ fn project_file_names_avoid_windows_device_names() {
     }
 }
 
+#[test]
+fn documented_media_types_are_accepted() {
+    for name in ["a.WMV", "a.wma", "a.avi", "a.opus"] {
+        assert!(is_supported_media(Path::new(name)), "{name}");
+    }
+    assert!(!is_supported_media(Path::new("a.txt")));
+}
+
+/// Files the import picker, drag and drop, and watched folders accept.
+pub const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "wav", "mp3", "m4a", "flac", "ogg", "aac", "opus", "webm", "mov", "avi", "wma", "wmv",
+];
+
 pub fn is_supported_media(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "mp4" | "mkv" | "webm" | "mov" | "avi" | "wma"
-    )
+    MEDIA_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 type LaneTask = Box<dyn FnOnce() + Send>;
@@ -327,7 +337,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
             } => {
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    match execute_recluster(project, new_speaker_count, threads, gpu) {
+                    match guarded(|| execute_recluster(project, new_speaker_count, threads, gpu)) {
                         Ok((updated, msg)) => {
                             let _ = evt.send(WorkerEvent::ReclusterFinished {
                                 project: updated,
@@ -601,6 +611,33 @@ fn execute_transcription_job(
     Ok((job, project_path))
 }
 
+/// The track each named voice comes from. A line moved to someone else in Review does not
+/// make them a voice of its track, so a name follows the track it covers most of.
+fn voice_tracks(rows: &[TranscriptRow], names: usize, tracks: &[String]) -> Vec<Option<usize>> {
+    let lines = |track: &str, speaker: Option<usize>| {
+        rows.iter().filter(|r| r.source == track && speaker.is_none_or(|s| r.speaker == s)).count()
+    };
+    // One voice per track: names are listed in track order. After merging voices that is not
+    // so, which shows as someone with lines only on other tracks.
+    let in_order = |s: usize| lines(&tracks[s], Some(s)) > 0 || rows.iter().all(|r| r.speaker != s);
+    if names == tracks.len() && (0..names).all(in_order) {
+        return (0..names).map(Some).collect();
+    }
+    let totals: Vec<usize> = tracks.iter().map(|t| lines(t, None).max(1)).collect();
+    (0..names)
+        .map(|speaker| {
+            let mut best = (0, None);
+            for (i, track) in tracks.iter().enumerate() {
+                let share = lines(track, Some(speaker)) * 1_000_000 / totals[i];
+                if share > best.0 {
+                    best = (share, Some(i));
+                }
+            }
+            if speaker == 0 && tracks[0] == "mic" { Some(0) } else { best.1 }
+        })
+        .collect()
+}
+
 /// Rebuild each selected stream using only its own audio and word timings.
 fn recluster_tracks(
     mut project: Project,
@@ -611,8 +648,14 @@ fn recluster_tracks(
 ) -> Result<(Project, String)> {
     let old_rows = std::mem::take(&mut project.rows);
     let old_names = std::mem::take(&mut project.names);
-    if project.audio_sources.contains_key("mic") || old_rows.iter().any(|r| r.source == "mic") {
-        let mic = old_rows.iter().filter(|r| r.source == "mic").cloned().collect();
+    let has_mic = project.audio_sources.contains_key("mic") || old_rows.iter().any(|r| r.source == "mic");
+    let tracks: Vec<String> = has_mic.then(|| "mic".to_string()).into_iter()
+        .chain(project.numbered_tracks().iter().map(|n| format!("track_{n}")))
+        .collect();
+    let owners = voice_tracks(&old_rows, old_names.len(), &tracks);
+    if has_mic {
+        let mut mic: Vec<_> = old_rows.iter().filter(|r| r.source == "mic").cloned().collect();
+        mic.iter_mut().for_each(|r| r.speaker = 0);
         let name = old_names.first().map(String::as_str).unwrap_or("Me");
         append_track(&mut project, "mic", name, mic);
     }
@@ -624,13 +667,11 @@ fn recluster_tracks(
         })?;
         let offset = project.names.len();
         append_track(&mut project, &source, "", rows);
-        let mut previous: Vec<_> = old_rows.iter()
-            .filter(|r| r.source == source).map(|r| r.speaker).collect();
-        previous.sort_unstable();
-        previous.dedup();
+        let previous = (0..old_names.len()).filter(|&i| owners[i].is_some_and(|t| tracks[t] == source));
         for (name, old) in project.names[offset..].iter_mut().zip(previous) {
             if let Some(custom) = old_names.get(old) {
-                if !custom.starts_with(&format!("Track {number}")) {
+                let default = format!("Track {number}");
+                if *custom != default && !custom.starts_with(&format!("{default} · Voice ")) {
                     name.clone_from(custom);
                 }
             }
@@ -685,9 +726,10 @@ fn execute_recluster(
         new_speaker_count
     };
 
-    let spans = if cache_path.exists() {
-        let cache: DiarizeCache = serde_json::from_str(&std::fs::read_to_string(&cache_path)?)?;
+    let spans = if let Some(cache) = DiarizeCache::load(&cache_path) {
         Some(cluster_from_cache(&cache, call_speakers, DEFAULT_VOICE_DISTANCE)?)
+    } else if call_speakers == 1 {
+        Some(one_voice())
     } else {
         // Run diarization fresh on the project's primary audio track and cache it!
         let audio_path = project
@@ -704,7 +746,7 @@ fn execute_recluster(
             |_, _| {},
         ) {
             Ok((spans, cache)) => {
-                let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
+                let _ = cache.save(&cache_path);
                 Some(spans)
             }
             // A silent track keeps its lines as one voice, flagged, like process_track.
@@ -785,7 +827,7 @@ fn execute_recluster(
     unique_keys.sort_unstable();
     unique_keys.dedup();
     // A silent microphone still owns its name slot on subsequent regroupings.
-    if has_mic && !unique_keys.contains(&0) {
+    if (has_mic || unique_keys.is_empty()) && !unique_keys.contains(&0) {
         unique_keys.insert(0, 0);
     }
     let old_names = project.names.clone();
@@ -1082,5 +1124,185 @@ fn default_parakeet_and_nemotron_end_to_end() -> Result<()> {
     // Verify regrouping a Nemotron-diarized project to an explicit count works cleanly.
     let (regrouped, _msg) = execute_recluster(loaded, 2, settings.cpu_threads, settings.use_gpu)?;
     assert!(!regrouped.rows.is_empty(), "Regrouping dropped all rows");
+    Ok(())
+}
+
+/// Two voices, half a second of speech each, as `diarize_audio` would cache them.
+#[cfg(test)]
+fn two_voice_cache() -> DiarizeCache {
+    let mut cache = DiarizeCache {
+        num_chunks: 10, num_frames: 10, num_local_speakers: 1,
+        window_size: 100, window_shift: 100, receptive_field_size: 10,
+        receptive_field_shift: 10, sample_rate: 100, audio_len: 1000,
+        has_last_chunk: false, labels_flat: vec![1; 100],
+        speakers_per_frame: vec![1; 100],
+        chunk_speaker_pairs: (0..10).map(|i| (i, 0)).collect(),
+        embeddings: vec![vec![1.0, 0.0]; 5],
+    };
+    cache.embeddings.extend(vec![vec![0.0, 1.0]; 5]);
+    cache
+}
+
+#[cfg(test)]
+fn saved_call(dir: &Path, words: &[(f64, &str)]) -> Result<Project> {
+    let words: Vec<WordTiming> = words.iter()
+        .map(|&(start, text)| WordTiming { start, end: start + 0.2, text: text.into(), probability: None })
+        .collect();
+    std::fs::write(dir.join("audio.words.json"), serde_json::to_vec(&words)?)?;
+    let mut project = Project::new_empty("call".into());
+    project.path = Some(dir.join("call.verbatim.json"));
+    project.audio_sources.insert("audio".into(), dir.join("audio.wav"));
+    Ok(project)
+}
+
+/// Automatic speaker detection has no reusable embeddings. Its empty cache once made
+/// every later Change Count return a single voice.
+#[test]
+fn an_empty_or_damaged_voice_cache_is_never_reused() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = saved_call(dir.path(), &[(1.0, "hello"), (8.0, "there")])?;
+    let cache_file = dir.path().join("diarize_cache.json");
+    let good = two_voice_cache();
+    std::fs::write(&cache_file, serde_json::to_vec(&good)?)?;
+    let (regrouped, _) = execute_recluster(project.clone(), 2, 1, false)?;
+    assert_eq!(regrouped.names.len(), 2);
+
+    let mut empty = good.clone();
+    empty.embeddings.clear();
+    empty.chunk_speaker_pairs.clear();
+    let full = serde_json::to_vec(&good)?;
+    for bytes in [serde_json::to_vec(&empty)?, full[..full.len() / 2].to_vec()] {
+        std::fs::write(&cache_file, bytes)?;
+        // The recording is missing here, so a rebuild must ask for it, not guess one voice.
+        let error = execute_recluster(project.clone(), 2, 1, false).expect_err("reused an unusable cache");
+        assert!(error.to_string().contains("audio"), "{error}");
+    }
+    Ok(())
+}
+
+/// A crash while regrouping must still answer, or Change Count and updates stay blocked.
+#[test]
+fn regrouping_always_reports_back() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = saved_call(dir.path(), &[(1.0, "hello")])?;
+    let mut cache = two_voice_cache();
+    cache.labels_flat.clear();
+    std::fs::write(dir.path().join("diarize_cache.json"), serde_json::to_vec(&cache)?)?;
+    let worker = WorkerHandle::spawn();
+    worker.cmd_tx.send(WorkerCommand::ReclusterProject { project, new_speaker_count: 2, threads: 1, gpu: false })?;
+    let event = worker.evt_rx.recv_timeout(std::time::Duration::from_secs(5))?;
+    assert!(matches!(event, WorkerEvent::ReclusterFailed { .. }), "{event:?}");
+    Ok(())
+}
+
+#[test]
+fn regrouping_a_call_without_words_keeps_one_voice_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = saved_call(dir.path(), &[])?;
+    std::fs::write(dir.path().join("diarize_cache.json"), serde_json::to_vec(&two_voice_cache())?)?;
+    let (regrouped, _) = execute_recluster(project, 2, 1, false)?;
+    assert_eq!(regrouped.names.len(), 1);
+    Ok(())
+}
+
+/// Mic lines moved to another voice in Review came back as a second voice with the mic's name.
+#[test]
+fn regrouping_tracks_keeps_the_mic_as_one_voice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("track_2.words.json"), "[]")?;
+    let mut project = Project::new_empty("call".into());
+    project.path = Some(dir.path().join("call.verbatim.json"));
+    project.names = vec!["Ann".into(), "Bo".into(), "Cy".into()];
+    for source in ["mic", "track_2"] {
+        project.audio_sources.insert(source.into(), dir.path().join(format!("{source}.wav")));
+    }
+    for (i, speaker) in [0, 2, 0].into_iter().enumerate() {
+        project.rows.push(TranscriptRow {
+            start: i as f64, end: i as f64 + 0.5, text: "hi".into(), speaker,
+            source: "mic".into(), needs_review: false, words: Vec::new(),
+        });
+    }
+    let (regrouped, _) = execute_recluster(project, 0, 1, false)?;
+    assert_eq!(regrouped.names, ["Ann", "Track 2"]);
+    assert!(regrouped.rows.iter().all(|r| r.speaker == 0));
+    Ok(())
+}
+
+/// One line moved to someone from another track made that track's voice take their name.
+#[test]
+fn regrouping_tracks_keeps_names_when_a_line_was_reassigned() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut project = Project::new_empty("call".into());
+    project.path = Some(dir.path().join("call.verbatim.json"));
+    project.names = vec!["Me".into(), "Alice".into(), "Bob".into()];
+    let row = |start: f64, speaker, source: &str| TranscriptRow {
+        start, end: start + 0.5, text: "hi".into(), speaker, source: source.into(), needs_review: false, words: Vec::new(),
+    };
+    for (i, source) in ["mic", "track_1", "track_2"].into_iter().enumerate() {
+        let words: Vec<_> = (0..3).map(|n| WordTiming { start: n as f64 * 3.0, end: n as f64 * 3.0 + 0.5, text: "hi".into(), probability: None }).collect();
+        std::fs::write(dir.path().join(format!("{source}.words.json")), serde_json::to_vec(&words)?)?;
+        project.audio_sources.insert(source.into(), dir.path().join(format!("{source}.wav")));
+        project.rows.extend(words.iter().map(|w| row(w.start, i, source)));
+    }
+    for (line, wrong) in [(3, 0), (3, 2), (6, 0), (6, 1)] {
+        let mut edited = project.clone();
+        edited.rows[line].speaker = wrong;
+        let (regrouped, _) = execute_recluster(edited, 1, 1, false)?;
+        assert_eq!(regrouped.names, ["Me", "Alice", "Bob"], "line {line} moved to {wrong}");
+    }
+    // Quiet tracks: one moved line is as many as the person's own.
+    for (kept, line, wrong) in [([3, 3, 1], 3, 2), ([3, 1, 3], 0, 1), ([1, 3, 1], 1, 2)] {
+        let mut quiet = project.clone();
+        quiet.rows = (0..3).flat_map(|track| project.rows[track * 3..track * 3 + kept[track]].to_vec()).collect();
+        quiet.rows[line].speaker = wrong;
+        let (regrouped, _) = execute_recluster(quiet, 1, 1, false)?;
+        assert_eq!(regrouped.names, ["Me", "Alice", "Bob"], "{kept:?}");
+    }
+    // Track 1 had Ann and Bo, track 2 a second Ann, and the two Anns were merged.
+    let mut merged = project.clone();
+    merged.audio_sources.remove("mic");
+    merged.rows.retain(|r| r.source != "mic");
+    merged.names = vec!["Ann".into(), "Bo".into()];
+    for (row, speaker) in merged.rows.iter_mut().zip([0, 0, 1, 0, 0, 0]) {
+        row.speaker = speaker;
+    }
+    let (regrouped, _) = execute_recluster(merged, 1, 1, false)?;
+    assert_eq!(regrouped.names[1], "Ann");
+    // Two voices on the first track: still decided by who speaks where.
+    let mut two = project.clone();
+    two.names.insert(2, "Ann".into());
+    for row in &mut two.rows {
+        if row.speaker == 2 {
+            row.speaker = 3;
+        }
+    }
+    two.rows.truncate(7);
+    two.rows[4].speaker = 2;
+    two.rows[5].speaker = 3;
+    let (regrouped, _) = execute_recluster(two, 1, 1, false)?;
+    assert_eq!(regrouped.names, ["Me", "Alice", "Bob"]);
+    Ok(())
+}
+
+#[test]
+fn regrouping_tracks_replaces_only_default_track_names() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut project = Project::new_empty("call".into());
+    project.path = Some(dir.path().join("call.verbatim.json"));
+    for (speaker, source) in ["track_1", "track_10"].into_iter().enumerate() {
+        std::fs::write(dir.path().join(format!("{source}.words.json")), r#"[{"start":0.0,"end":0.5,"text":"hi"}]"#)?;
+        project.audio_sources.insert(source.into(), dir.path().join(format!("{source}.wav")));
+        project.rows.push(TranscriptRow {
+            start: 0.0, end: 0.5, text: "hi".into(), speaker, source: source.into(), needs_review: false, words: Vec::new(),
+        });
+    }
+    for (names, expected) in [
+        (["Track 1 Host", "Track 1"], ["Track 1 Host", "Track 1"]),
+        (["Track 1 · Voice 2", "Track 10"], ["Track 1", "Track 10"]),
+    ] {
+        project.names = names.map(String::from).to_vec();
+        let (regrouped, _) = execute_recluster(project.clone(), 1, 1, false)?;
+        assert_eq!(regrouped.names, expected);
+    }
     Ok(())
 }

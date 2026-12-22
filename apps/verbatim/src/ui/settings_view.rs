@@ -447,3 +447,17 @@ pub fn separation_picker(ui: &mut Ui, mode: &mut crate::compute::Separation) -> 
         78.0,
     )
 }
+
+/// Settings accepts what Explorer gives: a quoted path (Copy as path) or the folder.
+#[test]
+fn ffmpeg_setting_accepts_a_folder_or_quoted_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("ffmpeg.exe");
+    std::fs::write(&exe, "").unwrap();
+    for setting in [format!("{}", exe.display()), format!(" \"{}\" ", exe.display()), format!("{}", dir.path().display())] {
+        assert_eq!(crate::audio::find_ffmpeg(&setting).as_ref(), Some(&exe), "{setting}");
+    }
+    // A folder without FFmpeg is not a program to run.
+    let empty = tempfile::tempdir().unwrap();
+    assert_ne!(crate::audio::find_ffmpeg(&empty.path().display().to_string()).as_deref(), Some(empty.path()));
+}
