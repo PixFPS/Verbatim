@@ -196,7 +196,7 @@ impl Default for AppSettings {
                     name: "OpenAI Whisper".to_string(),
                     base_url: "https://api.openai.com/v1".to_string(),
                     api_key: String::new(),
-                    model: "gpt-4o-transcribe".to_string(),
+                    model: "gpt-transcribe".to_string(),
                 },
                 ApiProfile {
                     name: "Groq Whisper Turbo".to_string(),
@@ -331,7 +331,15 @@ impl Storage {
             |row| row.get(0),
         );
         let Ok(raw) = res else { return AppSettings::default() };
-        let (settings, intact) = settings_from_json(&raw);
+        let (mut settings, intact) = settings_from_json(&raw);
+        // OpenAI turns the old default model off on 26 February 2027.
+        for profile in &mut settings.api_profiles {
+            if profile.base_url.trim().trim_end_matches('/') == "https://api.openai.com/v1"
+                && profile.model.trim() == "gpt-4o-transcribe"
+            {
+                profile.model = "gpt-transcribe".to_string();
+            }
+        }
         if !intact {
             // The next save overwrites the stored settings, so keep the original copy.
             tracing::warn!("Some saved settings could not be read; using defaults for those fields");
@@ -406,6 +414,31 @@ fn api_key_is_session_only() {
     assert!(!format!("{settings:?}").contains("temporary-test-value"));
     let loaded: AppSettings = serde_json::from_str(&json).unwrap();
     assert!(loaded.api_profiles[0].api_key.is_empty());
+}
+
+/// OpenAI turns `gpt-4o-transcribe`, the old default, off on 26 February 2027.
+#[test]
+fn saved_openai_profile_moves_to_the_current_model() -> Result<()> {
+    let mut saved = AppSettings::default();
+    assert_eq!(saved.api_profiles[0].model, "gpt-transcribe");
+    let profile = |base_url: &str, model: &str| ApiProfile {
+        name: "Mine".into(), base_url: base_url.into(), api_key: String::new(), model: model.into(),
+    };
+    saved.api_profiles = vec![
+        profile("https://api.openai.com/v1", "gpt-4o-transcribe"),
+        profile("https://api.openai.com/v1/", "gpt-4o-transcribe"),
+        profile("https://api.openai.com/v1", "whisper-1"),
+        profile("https://example.test/v1", "gpt-4o-transcribe"),
+    ];
+    let store = Storage { conn: Connection::open_in_memory()? };
+    store.conn.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+    store.save_settings(&saved)?;
+    let loaded = store.load_settings().api_profiles;
+    let models: Vec<&str> = loaded.iter().map(|p| p.model.as_str()).collect();
+    // Models picked by hand and other servers stay as they are.
+    assert_eq!(models, ["gpt-transcribe", "gpt-transcribe", "whisper-1", "gpt-4o-transcribe"]);
+    assert_eq!(loaded[0].name, "Mine");
+    Ok(())
 }
 
 #[test]

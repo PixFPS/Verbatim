@@ -232,7 +232,7 @@ pub fn show_settings_view(ui: &mut Ui, settings: &mut AppSettings) -> bool {
                                     .add_sized(
                                         [280.0, 32.0],
                                         TextEdit::singleline(&mut prof.model)
-                                            .hint_text("gpt-4o-transcribe / whisper-large-v3-turbo")
+                                            .hint_text("gpt-transcribe / whisper-large-v3-turbo")
                                             .margin(Margin::symmetric(8, 6)),
                                     )
                                     .changed()

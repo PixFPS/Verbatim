@@ -55,7 +55,10 @@ where
 
     // OpenAI's gpt-*-transcribe models return plain text without times. Short uploads keep
     // that text close to when it was said.
-    let text_only = profile.model.rsplit('/').next().is_some_and(|m| m.trim().starts_with("gpt-"));
+    let model_name = profile.model.rsplit('/').next().unwrap_or("").trim();
+    let text_only = model_name.starts_with("gpt-");
+    // gpt-transcribe replaced `language` with a list, and refuses requests that send both.
+    let language_field = if model_name.starts_with("gpt-transcribe") { "languages[]" } else { "language" };
     let speech = if text_only && cfg.use_vad {
         detect_speech_chunks(audio_16k, 28.0, 450, 250, cfg)
     } else {
@@ -96,7 +99,7 @@ where
             .text("response_format", if text_only { "json" } else { "verbose_json" });
 
         if !cfg.translate && cfg.language != "auto" && !cfg.language.is_empty() {
-            form = form.text("language", cfg.language.clone());
+            form = form.text(language_field, cfg.language.clone());
         }
         if !cfg.initial_prompt.trim().is_empty() {
             form = form.text("prompt", cfg.initial_prompt.trim().to_string());
@@ -126,6 +129,7 @@ where
         if detected_lang.is_none() {
             detected_lang = json
                 .get("language")
+                .or_else(|| json.pointer("/languages/0/code"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
         }
@@ -331,6 +335,24 @@ fn text_only_api_models_get_a_request_they_accept() {
     assert_eq!((segments.len(), uploads), (3, 3));
     assert!(segments.iter().all(|s| s.end - s.start <= 30.0 && s.words.len() == 2));
     assert_eq!((segments[2].start, segments[2].end), (60.0, 61.0));
+}
+
+/// `gpt-transcribe` takes a list of expected languages instead of the one `language` that
+/// other models use, and reports what it heard the same way.
+#[test]
+fn gpt_transcribe_uses_the_languages_list() {
+    let (out, _) = transcribe_with_mock("gpt-transcribe", 4, |request| {
+        if request.contains("name=\"language\"") || !request.contains("name=\"languages[]\"\r\n\r\nen\r\n") {
+            return (400, "{}".into());
+        }
+        (200, r#"{"text":"hello there","languages":[{"code":"en"}]}"#.into())
+    });
+    assert_eq!(out.unwrap().detected_language.as_deref(), Some("en"));
+    let (out, _) = transcribe_with_mock("gpt-4o-transcribe", 4, |request| {
+        let ok = request.contains("name=\"language\"\r\n\r\nen\r\n") && !request.contains("languages[]");
+        (if ok { 200 } else { 400 }, r#"{"text":"hello there"}"#.into())
+    });
+    out.unwrap();
 }
 
 /// Transcript lines are built from the words, so words must always cover the whole text.
