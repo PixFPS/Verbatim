@@ -144,6 +144,11 @@ pub fn paint_nav_plus(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], st);
 }
 
+pub fn paint_nav_record(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    p.circle_stroke(c, s * 0.44, Stroke::new(1.5_f32, col));
+    p.circle_filled(c, s * 0.2, col);
+}
+
 pub fn paint_nav_queue(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let r = s * 0.44;
     let st = Stroke::new(1.5_f32, col);

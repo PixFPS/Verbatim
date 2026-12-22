@@ -22,7 +22,7 @@ use crate::storage::{AppSettings, JobStatus, Storage, TranscriptionJobRecord};
 use crate::theme::{
     self, install_fonts_and_theme, muted, BG, INK, MUTED, PURPLE,
 };
-use crate::ui::add_audio::{show_add_audio_view, AddAudioAction, AddAudioMode};
+use crate::ui::add_audio::{show_add_audio_view, AddAudioAction};
 use crate::ui::dialogs::{NewTranscriptionDialog, UrlImportDialog, VoiceCountDialog};
 use crate::ui::export_view::{show_export_view, ExportViewAction};
 use crate::ui::models_view::{show_models_view, ModelsAction, NvidiaStatus};
@@ -191,6 +191,7 @@ fn drops_explain_what_was_skipped() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     AddAudio,
+    Record,
     Transcribe,
     Review,
     Export,
@@ -200,7 +201,6 @@ pub enum ActiveTab {
 
 pub struct VerbatimApp {
     tab: ActiveTab,
-    add_audio_mode: AddAudioMode,
     storage: Storage,
     settings: AppSettings,
     jobs: Vec<TranscriptionJobRecord>,
@@ -330,6 +330,7 @@ impl VerbatimApp {
         for arg in std::env::args().skip(1) {
             if let Some(t) = arg.strip_prefix("--tab=") {
                 initial_tab = match t {
+                    "record" => ActiveTab::Record,
                     "transcribe" => ActiveTab::Transcribe,
                     "review" if workbench.project.is_some() => ActiveTab::Review,
                     "export" if workbench.project.is_some() => ActiveTab::Export,
@@ -370,7 +371,6 @@ impl VerbatimApp {
 
         let mut app = Self {
             tab: initial_tab,
-            add_audio_mode: AddAudioMode::ImportFiles,
             storage,
             settings,
             jobs,
@@ -1097,7 +1097,9 @@ impl eframe::App for VerbatimApp {
         ctx.request_repaint_after(self.next_open_check.saturating_duration_since(now));
 
         let has_project = self.workbench.project.is_some();
-        let show_setup = self.tab == ActiveTab::AddAudio && self.setup.visible(&self.settings);
+        // Setup never covers the controls of a running recording.
+        let setup_tab = self.tab == ActiveTab::AddAudio || (self.tab == ActiveTab::Record && !self.recorder.active);
+        let show_setup = setup_tab && self.setup.visible(&self.settings);
 
         // Left Studio Sidebar (Linear / Descript style, 220px wide, sunken surface)
         egui::SidePanel::left("verbatim_sidebar")
@@ -1136,7 +1138,8 @@ impl eframe::App for VerbatimApp {
                     .count();
                 let dl_cnt = self.active_downloads.len();
 
-                let nav_items: [(ActiveTab, &str, bool, Option<usize>); 4] = [
+                let nav_items: [(ActiveTab, &str, bool, Option<usize>); 5] = [
+                    (ActiveTab::Record, "Record", true, None),
                     (ActiveTab::AddAudio, "New Project", true, None),
                     (
                         ActiveTab::Transcribe,
@@ -1429,7 +1432,7 @@ impl eframe::App for VerbatimApp {
                     .inner_margin(Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| match self.tab {
-                ActiveTab::AddAudio if show_setup => {
+                ActiveTab::AddAudio | ActiveTab::Record if show_setup => {
                     match self.setup.show(ui, &self.settings, &self.active_downloads) {
                         SetupAction::None => {}
                         SetupAction::Start { include_ffmpeg } => self.start_setup(include_ffmpeg),
@@ -1448,13 +1451,10 @@ impl eframe::App for VerbatimApp {
                         .and_then(|p| p.path.clone());
                     match show_add_audio_view(
                         ui,
-                        &mut self.add_audio_mode,
                         &self.settings,
                         last_title.as_deref(),
                         last_path.as_ref(),
                         &self.jobs,
-                        &mut self.recorder_view,
-                        &mut self.recorder,
                     ) {
                         AddAudioAction::None => {}
                         AddAudioAction::PickFiles => self.open_file_picker_for_new_recording(),
@@ -1462,57 +1462,57 @@ impl eframe::App for VerbatimApp {
                         AddAudioAction::OpenProjectFile => self.open_project_file_dialog(),
                         AddAudioAction::OpenPath(p) => self.open_project_path(p),
                         AddAudioAction::GoToModels => self.tab = ActiveTab::Models,
-                        AddAudioAction::Recorder(rec_act) => match rec_act {
-                            RecorderAction::None => {}
-                            RecorderAction::StartRecording => {
-                                let dev = self
-                                    .recorder_view
-                                    .devices
-                                    .get(self.recorder_view.selected_device);
-                                match self.recorder.start(dev) {
-                                    Ok(name) => {
-                                        self.status_line = format!("Recording from {name}");
-                                    }
-                                    Err(e) => {
-                                        self.status_line =
-                                            format!("Could not start recording: {e}");
-                                    }
-                                }
-                            }
-                            RecorderAction::StopAndTranscribe {
-                                title,
-                                samples,
-                                diarize,
-                                speaker_count,
-                            } => {
-                                let mut job = TranscriptionJobRecord::new(title, String::new(), &self.settings);
-                                job.source_path = crate::models::projects_dir()
-                                    .join(format!("rec-{}", job.id)).join("audio.wav")
-                                    .to_string_lossy().into_owned();
-                                job.diarize = diarize;
-                                job.speaker_count = speaker_count;
-                                job.status = JobStatus::Queued;
-                                job.stage = "Saving recording...".into();
-                                let command = WorkerCommand::TranscribeRecordedAudio {
-                                    job: job.clone(),
-                                    samples,
-                                    settings: self.settings.clone(),
-                                };
-                                self.start_job(job, command, true);
-                            }
-                            RecorderAction::TriggerLiveChunk(samples) => {
-                                let _ = self.worker.cmd_tx.send(
-                                    WorkerCommand::LiveTranscribeChunk {
-                                        session: self.recorder.session,
-                                        samples,
-                                        settings: self.settings.clone(),
-                                    },
-                                );
-                            }
-                            RecorderAction::StatusMessage(m) => self.status_line = m,
-                        },
                     }
                 }
+                ActiveTab::Record => match self.recorder_view.show(ui, &self.settings, &mut self.recorder) {
+                    RecorderAction::None => {}
+                    RecorderAction::StartRecording => {
+                        let dev = self
+                            .recorder_view
+                            .devices
+                            .get(self.recorder_view.selected_device);
+                        match self.recorder.start(dev) {
+                            Ok(name) => {
+                                self.status_line = format!("Recording from {name}");
+                            }
+                            Err(e) => {
+                                self.status_line =
+                                    format!("Could not start recording: {e}");
+                            }
+                        }
+                    }
+                    RecorderAction::StopAndTranscribe {
+                        title,
+                        samples,
+                        diarize,
+                        speaker_count,
+                    } => {
+                        let mut job = TranscriptionJobRecord::new(title, String::new(), &self.settings);
+                        job.source_path = crate::models::projects_dir()
+                            .join(format!("rec-{}", job.id)).join("audio.wav")
+                            .to_string_lossy().into_owned();
+                        job.diarize = diarize;
+                        job.speaker_count = speaker_count;
+                        job.status = JobStatus::Queued;
+                        job.stage = "Saving recording...".into();
+                        let command = WorkerCommand::TranscribeRecordedAudio {
+                            job: job.clone(),
+                            samples,
+                            settings: self.settings.clone(),
+                        };
+                        self.start_job(job, command, true);
+                    }
+                    RecorderAction::TriggerLiveChunk(samples) => {
+                        let _ = self.worker.cmd_tx.send(
+                            WorkerCommand::LiveTranscribeChunk {
+                                session: self.recorder.session,
+                                samples,
+                                settings: self.settings.clone(),
+                            },
+                        );
+                    }
+                    RecorderAction::StatusMessage(m) => self.status_line = m,
+                },
                 ActiveTab::Transcribe => {
                     match show_queue_view(ui, &self.jobs) {
                         QueueAction::None => {}
@@ -1812,6 +1812,7 @@ fn sidebar_nav_item(
     let icon_c = egui::pos2(rect.left() + 18.0, rect.center().y);
     match tab {
         ActiveTab::AddAudio => crate::paint::paint_nav_plus(p, icon_c, 13.0, icon_col),
+        ActiveTab::Record => crate::paint::paint_nav_record(p, icon_c, 13.0, icon_col),
         ActiveTab::Transcribe => crate::paint::paint_nav_queue(p, icon_c, 13.0, icon_col),
         ActiveTab::Review => crate::paint::paint_nav_review(p, icon_c, 13.0, icon_col),
         ActiveTab::Export => crate::paint::paint_nav_export(p, icon_c, 13.0, icon_col),

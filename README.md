@@ -28,7 +28,7 @@
 
 1. Run the Windows installer and open **Verbatim** from the Start menu.
 2. In **New Project**, choose a transcription model and click **Continue**. Choose **Include FFmpeg** for extra media formats or **Skip FFmpeg** to start without it. Verbatim uses an existing copy if it finds one. Setup also installs Speaker Identification and Voice Activity Detection. They stay installed when you change models.
-3. Drop a recording or video into **New Project**, or record from your microphone or desktop audio. Select the tracks to process, the language and whether to separate speakers. Only installed local models appear in the transcription and settings menus.
+3. Drop a recording or video into **New Project**, or use **Record** for your microphone or desktop audio. Select the tracks to process, the language and whether to separate speakers. Only installed local models appear in the transcription and settings menus.
 4. In **Review**, play a line with Space, move between lines with J and K, and jump to the next flagged line with N. Assign names and correct the text before exporting.
 5. Export text, subtitles (SRT or VTT), DOCX, Markdown, CSV, or timestamped JSON.
 

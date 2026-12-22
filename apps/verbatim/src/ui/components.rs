@@ -26,7 +26,7 @@ pub fn page_header(
     ui.add_space(14.0);
 }
 
-/// Reusable rounded pill segmented control (e.g. Files | Record, Fast | Detailed).
+/// Reusable rounded pill segmented control (e.g. Fast | Detailed).
 pub fn segmented_control<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,

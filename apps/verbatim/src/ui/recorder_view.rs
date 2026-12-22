@@ -1,10 +1,13 @@
 use crate::audio::recorder::{list_input_devices, AudioInputDevice, LiveRecorder};
+use crate::models::AsrBackend;
 use crate::project::format_timestamp;
+use crate::storage::AppSettings;
 use crate::theme::{
     self, danger_button, muted, panel_frame, primary_button, secondary_button, section_title,
     semibold, status_badge, BORDER, GREEN, GREEN_BG, INK, MUTED, PURPLE, RED, RED_BG,
     SURFACE_SUNKEN, WAVEFORM_IDLE, YELLOW, YELLOW_BG,
 };
+use crate::ui::components;
 use egui::{CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -55,7 +58,7 @@ pub enum RecorderAction {
 }
 
 impl RecorderViewState {
-    pub fn show_embedded(&mut self, ui: &mut Ui, recorder: &mut LiveRecorder) -> RecorderAction {
+    fn show_panel(&mut self, ui: &mut Ui, recorder: &mut LiveRecorder) -> RecorderAction {
         let mut action = RecorderAction::None;
 
         ui.horizontal(|ui| {
@@ -74,7 +77,7 @@ impl RecorderViewState {
         });
         ui.add_space(4.0);
         ui.label(muted(
-            "Capture from any microphone or Windows desktop audio loopback. Live preview transcribes as you speak; stopping saves a project into Transcribe.",
+            "Capture from any microphone or Windows desktop audio loopback. Live preview transcribes as you speak; stopping saves it to Projects.",
         ));
         ui.add_space(12.0);
 
@@ -284,12 +287,12 @@ impl RecorderViewState {
         action
     }
 
-    #[allow(dead_code)]
-    pub fn show(&mut self, ui: &mut Ui, recorder: &mut LiveRecorder) -> RecorderAction {
-        let mut out = RecorderAction::None;
-        panel_frame().show(ui, |ui| {
-            out = self.show_embedded(ui, recorder);
-        });
-        out
+    pub fn show(&mut self, ui: &mut Ui, settings: &AppSettings, recorder: &mut LiveRecorder) -> RecorderAction {
+        components::page_header(ui, "Record", None, |_| {});
+        if settings.default_backend == AsrBackend::OpenAiApi {
+            ui.label(semibold("API mode sends live preview and recorded audio to the active API profile."));
+            ui.add_space(8.0);
+        }
+        panel_frame().show(ui, |ui| self.show_panel(ui, recorder)).inner
     }
 }
