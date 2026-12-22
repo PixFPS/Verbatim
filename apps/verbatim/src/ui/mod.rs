@@ -10,6 +10,7 @@ pub mod recorder_view;
 pub mod settings_view;
 mod setup;
 mod tracks;
+pub mod wordpacks_view;
 pub mod workbench;
 
 use crate::audio::player::AudioPlayer;
@@ -195,6 +196,7 @@ pub enum ActiveTab {
     Transcribe,
     Review,
     Export,
+    WordPacks,
     Models,
     Settings,
 }
@@ -216,6 +218,7 @@ pub struct VerbatimApp {
     /// Why the last download of a model failed, until it is tried again.
     download_errors: HashMap<String, String>,
     setup: Setup,
+    word_packs: wordpacks_view::WordPacksView,
 
     // Dialogs
     new_job_dialogs: VecDeque<NewTranscriptionDialog>,
@@ -334,6 +337,7 @@ impl VerbatimApp {
                     "transcribe" => ActiveTab::Transcribe,
                     "review" if workbench.project.is_some() => ActiveTab::Review,
                     "export" if workbench.project.is_some() => ActiveTab::Export,
+                    "word-packs" | "word-packs-open" => ActiveTab::WordPacks,
                     "models" => ActiveTab::Models,
                     "settings" => ActiveTab::Settings,
                     _ => ActiveTab::AddAudio,
@@ -383,6 +387,7 @@ impl VerbatimApp {
             active_downloads: HashMap::new(),
             download_errors: HashMap::new(),
             setup: Setup::default(),
+            word_packs: wordpacks_view::WordPacksView::new(std::env::args().any(|a| a == "--tab=word-packs-open")),
             new_job_dialogs: VecDeque::new(),
             submitted_downloads: HashMap::new(),
             next_open_check: std::time::Instant::now(),
@@ -1168,7 +1173,8 @@ impl eframe::App for VerbatimApp {
                 );
                 ui.add_space(6.0);
 
-                let sys_items: [(ActiveTab, &str, Option<usize>); 2] = [
+                let sys_items: [(ActiveTab, &str, Option<usize>); 3] = [
+                    (ActiveTab::WordPacks, "Word Packs", None),
                     (ActiveTab::Models, "Models", (dl_cnt > 0).then_some(dl_cnt)),
                     (ActiveTab::Settings, "Settings", None),
                 ];
@@ -1634,6 +1640,15 @@ impl eframe::App for VerbatimApp {
                         }
                     }
                 }
+                ActiveTab::WordPacks => {
+                    let outcome = self.word_packs.show(ui, &mut self.settings.word_packs);
+                    if outcome.changed {
+                        let _ = self.storage.save_settings(&self.settings);
+                    }
+                    if let Some(message) = outcome.message {
+                        self.status_line = message;
+                    }
+                }
                 ActiveTab::Settings => {
                     if show_settings_view(ui, &mut self.settings) {
                         self.settings.playback_speed = self.player.speed;
@@ -1816,6 +1831,7 @@ fn sidebar_nav_item(
         ActiveTab::Transcribe => crate::paint::paint_nav_queue(p, icon_c, 13.0, icon_col),
         ActiveTab::Review => crate::paint::paint_nav_review(p, icon_c, 13.0, icon_col),
         ActiveTab::Export => crate::paint::paint_nav_export(p, icon_c, 13.0, icon_col),
+        ActiveTab::WordPacks => crate::paint::paint_nav_words(p, icon_c, 13.0, icon_col),
         ActiveTab::Models => crate::paint::paint_nav_models(p, icon_c, 13.0, icon_col),
         ActiveTab::Settings => crate::paint::paint_nav_settings(p, icon_c, 13.0, icon_col),
     }

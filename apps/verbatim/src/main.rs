@@ -13,6 +13,7 @@ mod theme;
 mod ui;
 mod update;
 mod url_import;
+mod wordpacks;
 mod worker;
 
 use eframe::egui;
@@ -282,6 +283,7 @@ fn main() -> eframe::Result<()> {
                 cpu_threads: compute::default_threads(),
                 word_timestamps: true,
                 api_profile: None,
+                vocabulary: Default::default(),
             };
             let audio = speech_core::audio::decode_wav_to_16k_mono(std::path::Path::new(&audio))?;
             if install_midway {
@@ -346,6 +348,7 @@ fn main() -> eframe::Result<()> {
                 cpu_threads: 2,
                 word_timestamps: false,
                 api_profile: None,
+                vocabulary: Default::default(),
             };
             let model = args.next().ok_or_else(|| anyhow::anyhow!("Missing Whisper model path"))?;
             let audio = args.next().ok_or_else(|| anyhow::anyhow!("Missing smoke test WAV path"))?;

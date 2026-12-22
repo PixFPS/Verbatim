@@ -26,6 +26,8 @@ pub struct NewTranscriptionDialog {
     pub speaker_count: usize,
     pub use_vad: bool,
     pub initial_prompt: String,
+    word_packs: Vec<String>,
+    available_packs: Vec<crate::wordpacks::PackFile>,
     pub ffmpeg_available: bool,
     pub merge_as_tracks: bool,
     error: Option<String>,
@@ -64,6 +66,8 @@ impl NewTranscriptionDialog {
             speaker_count: 0,
             use_vad: settings.use_vad_by_default,
             initial_prompt: settings.default_initial_prompt.clone(),
+            word_packs: settings.word_packs.clone(),
+            available_packs: crate::wordpacks::list(),
             ffmpeg_available,
             merge_as_tracks: false,
             error: None,
@@ -130,6 +134,7 @@ impl NewTranscriptionDialog {
         job.mic_label = self.mic_label.clone();
         job.use_vad = self.use_vad;
         job.initial_prompt = self.initial_prompt.clone();
+        job.word_packs = self.word_packs.clone();
         job
     }
 
@@ -298,6 +303,10 @@ impl NewTranscriptionDialog {
                                         .hint_text("Optional names, terms, or acronyms...")
                                         .margin(Margin::symmetric(8, 6)),
                                 );
+                                ui.end_row();
+
+                                ui.label(semibold("Word Packs"));
+                                super::wordpacks_view::picker(ui, &self.available_packs, &mut self.word_packs);
                                 ui.end_row();
 
                                 ui.label(semibold("Voice Activity"));

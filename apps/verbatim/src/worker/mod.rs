@@ -124,7 +124,7 @@ impl WorkerHandle {
 
 /// A file-name-safe stem for a project title. Windows 10 treats names like
 /// `CON.verbatim.json` as devices, so reserved names get an underscore.
-fn file_stem_for(title: &str) -> String {
+pub fn file_stem_for(title: &str) -> String {
     let mut stem: String = title
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
@@ -370,7 +370,9 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>)
                         }
                     }
                     let _guard = ResetGuard;
+                    let (vocabulary, _) = crate::wordpacks::load_vocabulary(&settings.word_packs);
                     let cfg = TranscriptionConfig {
+                        vocabulary: Arc::new(vocabulary),
                         backend: settings.default_backend,
                         model_id: settings.default_model_id.clone(),
                         language: settings.default_language.clone(),
@@ -506,7 +508,10 @@ fn execute_transcription_job(
     // append_track creates the first speaker, including the mic when selected.
     project.names.clear();
     let mut duration_secs = 0.0_f64;
+    let (vocabulary, pack_problems) = crate::wordpacks::load_vocabulary(&job.word_packs);
+    let mut corrected = 0;
     let cfg = TranscriptionConfig {
+        vocabulary: Arc::new(vocabulary),
         backend: job.backend,
         model_id: job.model_id.clone(),
         language: job.language.clone(),
@@ -551,6 +556,7 @@ fn execute_transcription_job(
         let out = process_track(&samples, &cfg, &opts, &project_folder, source, cancel.clone(), |p, s| {
             progress(0.1 + 0.9 * p, s)
         })?;
+        corrected += out.corrected;
         project.model_name = Some(out.model_label);
         if project.language.is_none() || source != "mic" && position == 1 && job.mic_track.is_some() {
             project.language = out.detected_language;
@@ -603,8 +609,18 @@ fn execute_transcription_job(
     job.status = JobStatus::Completed;
     job.progress = 1.0;
     job.stage = if project.rows.is_empty() { "Completed · no speech found".to_string() } else { "Completed".to_string() };
+    if corrected > 0 {
+        job.stage = format!("Completed · {corrected} {} fixed", if corrected == 1 { "word" } else { "words" });
+    }
+    let mut warnings = Vec::new();
+    if !pack_problems.is_empty() {
+        warnings.push(format!("Word packs skipped: {}", pack_problems.join("; ")));
+    }
     if !export_errors.is_empty() {
-        job.error = Some(format!("Transcript saved. Auto-export failed: {}", export_errors.join("; ")));
+        warnings.push(format!("Auto-export failed: {}", export_errors.join("; ")));
+    }
+    if !warnings.is_empty() {
+        job.error = Some(format!("Transcript saved. {}", warnings.join(". ")));
     }
     job.project_path = Some(project_path.to_string_lossy().to_string());
     job.finished_at = Some(Utc::now());
@@ -1303,6 +1319,39 @@ fn regrouping_tracks_replaces_only_default_track_names() -> Result<()> {
         project.names = names.map(String::from).to_vec();
         let (regrouped, _) = execute_recluster(project.clone(), 1, 1, false)?;
         assert_eq!(regrouped.names, expected);
+    }
+    Ok(())
+}
+
+/// Set `VERBATIM_DATA_DIR` to a folder with `models` and at least one usable pack in `wordpacks`.
+#[test]
+#[ignore = "requires VERBATIM_DATA_DIR with installed Parakeet, speaker models and a word pack, and VERBATIM_TEST_WAV"]
+fn word_packs_reach_the_saved_transcript() -> Result<()> {
+    crate::models::data_dir_override().ok_or_else(|| anyhow!("Set VERBATIM_DATA_DIR"))?;
+    speech_core::models::set_models_dir(crate::models::app_data_dir().join("models"));
+    let settings = AppSettings {
+        word_packs: crate::wordpacks::list().into_iter().map(|p| p.id).chain(["gone".to_string()]).collect(),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut job = TranscriptionJobRecord::new("packs".into(), std::env::var("VERBATIM_TEST_WAV")?, &settings);
+    // Speaker rows are rebuilt from single words, so this also covers merged ones.
+    job.diarize = true;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let (job, path) = execute_transcription_job(dir.path(), job, &settings, None, Default::default(), &tx)?;
+    println!("{} | {:?}", job.stage, job.error);
+    // A pack that has gone missing is reported without losing the transcript.
+    assert!(job.error.as_deref().is_some_and(|e| e.contains("Word packs skipped") && e.contains("gone")));
+    assert!(job.stage.ends_with(" fixed"), "{}", job.stage);
+    let log: serde_json::Value = serde_json::from_slice(&std::fs::read(speech_core::pipeline::corrections_path(path.parent().unwrap(), "audio"))?)?;
+    let text = Project::load(&path)?.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>().join(" ");
+    // Every spelling that is always replaced is gone from the whole transcript. A "maybe" one can stay elsewhere.
+    println!("{text}");
+    for fix in log.as_array().unwrap() {
+        let heard = fix["heard"].as_str().unwrap().trim_matches(|c: char| !c.is_alphanumeric());
+        assert!(fix.get("clue").is_some() || !text.split(|c: char| !c.is_alphanumeric()).any(|w| w == heard), "{heard} is still there");
+        println!("{} -> {} {}", fix["heard"], fix["word"], fix["clue"]);
+        assert!(text.contains(fix["word"].as_str().unwrap()));
     }
     Ok(())
 }

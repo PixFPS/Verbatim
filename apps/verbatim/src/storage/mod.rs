@@ -34,6 +34,9 @@ pub struct TranscriptionJobRecord {
     pub mic_track: Option<usize>,
     pub mic_label: String,
     pub initial_prompt: String,
+    /// Word packs to apply, by file name.
+    #[serde(default)]
+    pub word_packs: Vec<String>,
     pub use_vad: bool,
     pub status: JobStatus,
     pub progress: f32,
@@ -94,6 +97,7 @@ impl TranscriptionJobRecord {
             mic_track: None,
             mic_label: settings.default_mic_name.clone(),
             initial_prompt: settings.default_initial_prompt.clone(),
+            word_packs: settings.word_packs.clone(),
             use_vad: settings.use_vad_by_default,
             status: JobStatus::Queued,
             progress: 0.0,
@@ -141,6 +145,9 @@ pub struct AppSettings {
     pub default_model_id: String,
     pub default_language: String, // "auto", "en", "de", etc.
     pub default_initial_prompt: String,
+    /// Word packs switched on for new transcriptions, by file name.
+    #[serde(default)]
+    pub word_packs: Vec<String>,
     pub default_mic_name: String,
     #[serde(default)]
     pub track_selections: std::collections::HashMap<String, TrackSelection>,
@@ -178,6 +185,7 @@ impl Default for AppSettings {
             default_model_id: "parakeet-tdt-0.6b-v2".to_string(),
             default_language: "auto".to_string(),
             default_initial_prompt: String::new(),
+            word_packs: Vec::new(),
             default_mic_name: std::env::var("USERNAME")
                 .ok()
                 .map(|s| s.trim().to_string())

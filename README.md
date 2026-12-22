@@ -16,9 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
 </p>
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.15/Verbatim-Setup-0.1.15-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.1.16/Verbatim-Setup-0.1.16-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.15) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.1.16) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
 
 ![Review: transcript lines with named speakers](apps/verbatim/docs/screenshots/review.png)
 
@@ -70,6 +70,43 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 
 <sub>The projects, speakers and recordings shown are made up.</sub>
 
+## Word packs
+
+A word pack teaches Verbatim how to spell names and terms it keeps getting wrong. Import packs under **Word Packs** and check any number of them, either for all new transcriptions or for a single one in **New Transcription**. They work with every model and only change the text after recognition.
+
+A pack is a JSON file. Only `name` and each `word` are required.
+
+```json
+{
+  "name": "Book Club",
+  "description": "People and places",
+  "words": [
+    {
+      "word": "Priya",
+      "sounds_like": ["pree-yuh"],
+      "heard_as": ["Pria"],
+      "maybe": ["prayer"],
+      "near": ["book", "ask _", "_ said"],
+      "context": "Runs the book club"
+    }
+  ]
+}
+```
+
+| Field | Use |
+| --- | --- |
+| `word` | The correct spelling, including capitals. A lowercase phrase still gets a capital at the start of a sentence. |
+| `sounds_like` | The pronunciation, spelled the way it sounds in English. Replaces words that sound like it, except everyday English words. |
+| `heard_as` | Wrong spellings to replace every time, even everyday words. Can be several words long. |
+| `maybe` | Wrong spellings that can also be right. Replaced only when a clue from `near` is close by, or when the word itself was just said clearly. |
+| `near` | Clues for `maybe`. A plain word or phrase counts within four words on either side. With `_` in place of the name, it has to come right before or after: `ask _`, `_ said`. |
+| `not_near` | Written like `near`. Any of these close by keeps the text as it is. |
+| `context` | What the word is. Shown in the app; it does not affect matching. |
+
+`near` and `not_near` can also be set for the whole pack, next to `name`. They then count for every `maybe` in that pack.
+
+If two checked packs disagree, the one checked first wins. Importing a file with the same name replaces the earlier version, which goes to the Recycle Bin. Each project folder lists the replacements in `*.corrections.json`.
+
 ## What happens to your audio?
 
 | Action | Behavior | Source |
@@ -92,7 +129,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.1.15-x64.exe'
+$file = 'Verbatim-Setup-0.1.16-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -102,7 +139,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.1.15-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.15
+gh attestation verify .\Verbatim-Setup-0.1.16-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.1.16
 ```
 
 ## Build from source

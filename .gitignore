@@ -86,3 +86,4 @@ Thumbs.db
 !/apps/verbatim/docs/screenshots/*.png
 !/apps/verbatim/docs/logo.png
 !/apps/verbatim/assets/logos/*.png
+!/crates/speech-core/src/common_words.txt

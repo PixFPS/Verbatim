@@ -181,6 +181,7 @@ fn status_detail(job: &TranscriptionJobRecord) -> Option<&str> {
         // A finished job can still carry a warning, such as a failed automatic export.
         _ if job.error.is_some() => job.error.as_deref(),
         JobStatus::Completed if job.stage.ends_with("no speech found") => Some("No speech found"),
+        JobStatus::Completed if job.stage.ends_with(" fixed") => job.stage.split(" · ").nth(1),
         JobStatus::Canceled if job.stage.starts_with("Interrupted") => Some("Interrupted when Verbatim closed"),
         _ => None,
     }
@@ -199,6 +200,8 @@ fn finished_jobs_keep_their_warnings() {
     assert_eq!(status_detail(&job), None);
     job.stage = "Completed · no speech found".into();
     assert_eq!(status_detail(&job), Some("No speech found"));
+    job.stage = "Completed · 3 words fixed".into();
+    assert_eq!(status_detail(&job), Some("3 words fixed"));
     job.error = Some("Transcript saved. Auto-export failed: a.txt exists".into());
     assert_eq!(status_detail(&job), job.error.as_deref());
     (job.status, job.error, job.stage) = (JobStatus::Canceled, None, "Interrupted on previous close".into());

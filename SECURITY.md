@@ -15,7 +15,8 @@ Start at [main.rs](apps/verbatim/src/main.rs). The [interface](apps/verbatim/src
 | Location | Typical contents |
 | --- | --- |
 | `%LOCALAPPDATA%\verbatim\Verbatim\data` | Settings, queue and job history, model downloads, project directories and crash logs |
-| Project folders | Decoded WAV files, transcripts, word timings, voice embeddings when enabled, and previous versions |
+| `wordpacks` in that folder | Imported word packs, which can contain names |
+| Project folders | Decoded WAV files, transcripts, word pack corrections, word timings, voice embeddings when enabled, and previous versions |
 | `%TEMP%\verbatim_url_imports` | Downloaded media |
 | Chosen output folders | Manual exports and automatic Folder Watch exports |
 

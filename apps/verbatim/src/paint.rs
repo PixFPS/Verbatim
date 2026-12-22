@@ -214,6 +214,16 @@ pub fn paint_nav_models(p: &Painter, c: Pos2, s: f32, col: Color32) {
     ));
 }
 
+/// Lines of text with one word marked.
+pub fn paint_nav_words(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    p.line_segment([pos2(c.x - r, c.y - r * 0.8), pos2(c.x + r, c.y - r * 0.8)], st);
+    p.line_segment([pos2(c.x - r, c.y), pos2(c.x - r * 0.2, c.y)], st);
+    p.circle_filled(pos2(c.x + r * 0.55, c.y), r * 0.35, col);
+    p.line_segment([pos2(c.x - r, c.y + r * 0.8), pos2(c.x + r * 0.5, c.y + r * 0.8)], st);
+}
+
 pub fn paint_nav_settings(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let r = s * 0.42;
     let st = Stroke::new(1.5_f32, col);
