@@ -231,6 +231,14 @@ fn a_recognized_name_can_be_taken_back_and_used_again() {
     assert_eq!(s.all("Voice not recognized").len(), 1);
     let numbers: Vec<f32> = ["01", "02", "03", "04"].iter().map(|n| s.all(n)[0].y).collect();
     assert!(numbers.windows(3).all(|w| ((w[1] - w[0]) - (w[2] - w[1])).abs() < 0.6), "{numbers:?}");
+    // A name from the microphone or typed by hand was never compared, but this person is known.
+    let place = s.all("Voice not recognized");
+    s.app.workbench.project.as_mut().unwrap().names[0] = "kim".into();
+    s.settle();
+    // The voice below had the same name as this one before.
+    assert_eq!((s.all("Known voice")[0].y, s.all("Voice not recognized").len()), (place[0].y, 1));
+    s.app.workbench.project.as_mut().unwrap().names[0] = "Ann".into();
+    s.settle();
     // The name is only in its box, so the note says whose voice it could be.
     assert_eq!((s.all("Recognized by voice").len(), s.all("Sounds like Cleo").len()), (1, 1));
     // The other Undo is the one for edits, below the transcript.

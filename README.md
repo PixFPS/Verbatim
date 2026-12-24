@@ -60,7 +60,7 @@ Use **Mic Track** to label one checked track with your name. Unchecking that tra
 
 ## Known voices
 
-**Known Voices** remembers a named speaker from the open project. Nobody is remembered by itself. From version 0.2.1 on, after each transcription with **Identify Speakers** on, Verbatim compares the new voices with the remembered ones. A clear match gets the name, and **Review** marks it as recognized, with **Undo** beside it. If it isn't sure, it only offers **Use Name**. You can turn this off in **Settings**. For older projects, use **Suggest Names** in **Known Voices**. This needs Speaker Identification from **Models**. It only names voices: if two people were taken for one, use **Count** in **Review**.
+**Known Voices** remembers a named speaker from the open project. Nobody is remembered by itself. After each transcription with **Identify Speakers** on, Verbatim compares the new voices with the remembered ones. A clear match gets the name, and **Review** marks it as recognized, with **Undo** beside it. If it isn't sure, it only offers **Use Name**. You can turn this off in **Settings**. For older projects, use **Suggest Names** in **Known Voices**. This needs Speaker Identification from **Models**. It only names voices: if two people were taken for one, use **Count** in **Review**.
 
 Voiceprints are made and compared on this PC and never sent anywhere. If a voice was learned with an earlier speaker model, it can't be compared anymore, and **Learn Again** takes a new voiceprint.
 
@@ -72,7 +72,7 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 
 | Before naming | After naming |
 | --- | --- |
-| ![Review with generic voice labels](apps/verbatim/docs/screenshots/review-unnamed.png) | ![Review with speakers named Maya, Theo and Priya](apps/verbatim/docs/screenshots/review.png) |
+| ![Review with generic voice labels](apps/verbatim/docs/screenshots/review-unnamed.png) | ![Review with speakers named Asuka, Shinji and Rei](apps/verbatim/docs/screenshots/review.png) |
 
 | Export | Models |
 | --- | --- |

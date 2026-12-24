@@ -628,7 +628,7 @@ impl Search {
             self.open_first = false;
             act = act.or(Some(Do::Open(self.selected)));
         }
-        components::page_header(ui, "Search", Some("Everything said in your saved projects. Nothing leaves this PC."), |ui| {
+        components::page_header(ui, "Search", Some("Search Across all Projects"), |ui| {
             if ui.add(secondary_button("Folders")).on_hover_text("Choose where to look for projects").clicked() {
                 self.folders = true;
             }

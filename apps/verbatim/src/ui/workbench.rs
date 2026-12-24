@@ -155,6 +155,9 @@ enum VoiceNote {
     Named(String),
     /// It could be this known person.
     Maybe(String),
+    /// Has the name of a known person already, such as from the microphone. Only voices without a
+    /// name are compared.
+    Known,
     /// None of the known people.
     Unknown,
 }
@@ -165,14 +168,15 @@ fn voice_note(p: &Project, voice: usize, double: Option<usize>, known: &dyn Fn(&
     }
     // Projects from 0.2.1-beta.1 only say whom the app recognized.
     let compared = p.compared || !p.recognized.is_empty();
-    let unknown = compared.then_some(VoiceNote::Unknown);
-    let Some(found) = p.recognized_in(voice) else { return unknown };
+    let named = || !p.is_unnamed(voice) && known(&p.names[voice]);
+    let other = || compared.then(|| if named() { VoiceNote::Known } else { VoiceNote::Unknown });
+    let Some(found) = p.recognized_in(voice) else { return other() };
     if crate::voices::same_name(&p.names[voice], &found.name) {
         return Some(VoiceNote::Named(found.before.clone()));
     }
     // Not someone who was forgotten since, or who is another voice here.
     let free = known(&found.name) && !p.names.iter().any(|n| crate::voices::same_name(n, &found.name));
-    if free { Some(VoiceNote::Maybe(found.name.clone())) } else { unknown }
+    if free { Some(VoiceNote::Maybe(found.name.clone())) } else { other() }
 }
 
 /// How much room a line of the transcript needs, so only the lines on screen have to be
@@ -1405,6 +1409,7 @@ impl WorkbenchState {
                                     VoiceNote::Double(into) => (YELLOW, format!("Sounds like {:02}", into + 1), "Merge", format!("Merge all lines from {:02} into {:02}", i + 1, into + 1)),
                                     VoiceNote::Named(before) => (GREEN, "Recognized by voice".into(), "Undo", if before.is_empty() { "Take the name away again".into() } else { format!("Call this voice {before} again") }),
                                     VoiceNote::Maybe(name) => (YELLOW, format!("Sounds like {name}"), "Use Name", format!("Call this voice {name}")),
+                                    VoiceNote::Known => (GREEN, "Known voice".into(), "", String::new()),
                                     VoiceNote::Unknown => (RED, "Voice not recognized".into(), "", String::new()),
                                 };
                                 ui.horizontal(|ui| {
@@ -1424,7 +1429,7 @@ impl WorkbenchState {
                                         match note {
                                             VoiceNote::Double(into) => trigger_merge_dup = Some((i, *into)),
                                             VoiceNote::Named(name) | VoiceNote::Maybe(name) => trigger_name = Some((i, name.clone())),
-                                            VoiceNote::Unknown => {}
+                                            VoiceNote::Known | VoiceNote::Unknown => {}
                                         }
                                     }
                                 });
