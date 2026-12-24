@@ -1,4 +1,6 @@
 use super::recording::Recording;
+#[cfg(test)]
+use super::recording::led_to;
 use super::{is_supported_media, FolderWatchConfig, WorkerEvent, WorkerHandle};
 use crate::safe_file;
 use crossbeam_channel::{bounded, never, select, tick, unbounded, Receiver, Sender};
@@ -1078,11 +1080,11 @@ fn a_waiting_job_does_not_get_the_next_recording_with_its_old_name() {
     std::fs::rename(&a, &b).unwrap();
     std::fs::write(&a, b"second!").unwrap();
     let second = next_recording(&w);
-    assert_eq!((first.find(&a), second.find(&a)), (Some(b.clone()), Some(a.clone())));
+    assert!(led_to(first.find(&a), &b) && led_to(second.find(&a), &a));
     // The second one is taken away again before its turn: its job must not get the first one.
     std::fs::remove_file(&a).unwrap();
     assert!(found(&w, 1).is_empty());
-    assert_eq!((first.find(&a), second.find(&a)), (Some(b), None));
+    assert!(led_to(first.find(&a), &b) && second.find(&a).is_none());
 }
 
 /// Waits until `want` events have come, however busy the PC is, then `more` seconds for extra ones.
@@ -1109,11 +1111,11 @@ fn renaming_a_finished_file_does_not_queue_it_again() {
     // The waiting job still finds it, also after another rename.
     std::fs::rename(dir.path().join("b.wav"), dir.path().join("c.wav")).unwrap();
     assert!(found(&w, 1).is_empty());
-    assert_eq!(first.find(&dir.path().join("a.wav")), Some(dir.path().join("c.wav")));
+    assert!(led_to(first.find(&dir.path().join("a.wav")), &dir.path().join("c.wav")));
     // A new recording under the old name is its own.
     std::fs::write(dir.path().join("a.wav"), b"another").unwrap();
-    assert_eq!(next_recording(&w).find(&dir.path().join("a.wav")), Some(dir.path().join("a.wav")));
-    assert_eq!(first.find(&dir.path().join("a.wav")), Some(dir.path().join("c.wav")));
+    assert!(led_to(next_recording(&w).find(&dir.path().join("a.wav")), &dir.path().join("a.wav")));
+    assert!(led_to(first.find(&dir.path().join("a.wav")), &dir.path().join("c.wav")));
 }
 
 /// A watcher in a test that tells it the time, with the files that were there before known.

@@ -87,6 +87,23 @@ pub fn waits_on_the_windows_thread(folder: &Path, also: &[&str], apart: &[&str],
     found
 }
 
+/// Where the engine's source is: beside the apps in a shared workspace, or where Cargo keeps the
+/// pinned commit.
+#[cfg(test)]
+pub(crate) fn engine_source() -> &'static Path {
+    static FOUND: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
+        let mut cargo = speech_core::program::command(Path::new(env!("CARGO")), "").unwrap();
+        cargo.args(["metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"]);
+        cargo.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")));
+        let said = speech_core::program::output(&mut cargo).unwrap();
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+        let all: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+        let engine = all["packages"].as_array().unwrap().iter().find(|p| p["name"] == "speech-core").unwrap();
+        Path::new(engine["manifest_path"].as_str().unwrap()).with_file_name("src")
+    });
+    &FOUND
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,7 +118,7 @@ mod tests {
         // Those with no number in front.
         let fine = ["{app} projects", "{} stops suggesting", "{} deletes the voiceprint", "a {} voices file", "{other} files need", "{} counts the speakers itself", "Only {name} moves", "{} tries again after", "{} kbps", "[TIMING]", "did not answer within {} seconds", "did nothing for {} seconds"];
         let mut found = numbers_with_a_fixed_word(&src());
-        found.extend(numbers_with_a_fixed_word(&src().join("../../../crates/speech-core/src")));
+        found.extend(numbers_with_a_fixed_word(engine_source()));
         found.retain(|line| !fine.iter().any(|f| line.contains(f)));
         assert_eq!(found, [""; 0], "use components::count");
     }

@@ -201,6 +201,13 @@ pub(super) fn read_from<T>(path: &Path, recording: Option<&Recording>, read: imp
     anyhow::bail!("This recording was moved, deleted or replaced: {}", path.display())
 }
 
+/// Whether a search led to this file. Windows can give its long name where the test has a short one,
+/// as in `PROGRA~1`.
+#[cfg(test)]
+pub(super) fn led_to(found: Option<PathBuf>, path: &Path) -> bool {
+    found.is_some_and(|found| crate::project::same_file(&found, path))
+}
+
 #[test]
 fn a_recording_is_found_under_its_new_name_or_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -208,16 +215,15 @@ fn a_recording_is_found_under_its_new_name_or_folder() {
     std::fs::create_dir(at("later")).unwrap();
     std::fs::write(at("a.wav"), b"first").unwrap();
     let first = Recording::of(&at("a.wav")).unwrap();
-    assert_eq!(first.find(&at("a.wav")), Some(at("a.wav")));
+    assert!(led_to(first.find(&at("a.wav")), &at("a.wav")));
     std::fs::rename(at("a.wav"), at("b.wav")).unwrap();
     // Another recording of the same length takes the name.
     std::fs::write(at("a.wav"), b"other").unwrap();
-    assert_eq!(first.find(&at("a.wav")), Some(at("b.wav")));
+    assert!(led_to(first.find(&at("a.wav")), &at("b.wav")));
     // A network drive without file numbers.
-    assert_eq!(Recording { id: None, ..first.clone() }.find(&at("a.wav")), Some(at("b.wav")));
+    assert!(led_to(Recording { id: None, ..first.clone() }.find(&at("a.wav")), &at("b.wav")));
     std::fs::rename(at("b.wav"), at("later/c.wav")).unwrap();
-    let found = first.find(&at("a.wav")).expect("moved on the same drive");
-    assert!(crate::project::same_file(&found, &at("later/c.wav")), "{found:?}");
+    assert!(led_to(first.find(&at("a.wav")), &at("later/c.wav")), "moved on the same drive");
     std::fs::remove_file(at("later/c.wav")).unwrap();
     assert_eq!(first.find(&at("a.wav")), None);
 }
@@ -250,7 +256,8 @@ fn a_file_swapped_while_it_is_read_is_read_again() {
         }
         Ok(std::fs::read(path)?)
     }).unwrap();
-    assert_eq!((text.as_slice(), at), (&b"first"[..], b.clone()));
+    assert_eq!(text.as_slice(), b"first");
+    assert!(led_to(Some(at), &b));
     std::fs::remove_file(&b).unwrap();
     let error = read_from(&a, Some(&first), |path| Ok(std::fs::read(path)?)).unwrap_err();
     assert!(error.to_string().contains("moved, deleted or replaced"), "{error}");

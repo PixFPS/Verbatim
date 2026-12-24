@@ -510,7 +510,13 @@ fn forgetting_waits_for_the_other_apps_folders() {
     two.change(|v| v.learn("Cy".into(), vec![1., 0.])).unwrap();
     let held = hold(&shared.path().join("voice-places/one.json"));
     two.forget("Cy", &b.ctx).unwrap();
-    assert!(b.until(&mut two, |_| shared.path().join("forgetting.json").exists()));
+    // The first look is over. Before that, it could still finish the work after the restart.
+    let looked = (0..200).any(|_| {
+        b.poll(&mut two);
+        std::thread::sleep(Duration::from_millis(50));
+        two.left.iter().any(|l| l.tried)
+    });
+    assert!(looked && shared.path().join("forgetting.json").exists());
     assert!(!b.status.contains("Forgot") && print.exists());
     drop(held);
     // It is still known after a restart.

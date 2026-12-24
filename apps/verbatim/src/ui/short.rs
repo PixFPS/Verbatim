@@ -106,10 +106,9 @@ pub(crate) fn example(short: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The first text after each `mark` in this source, with `x` for what is filled in.
-    fn texts(file: &str, marks: &[&str]) -> Vec<String> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let source = std::fs::read_to_string(root.join(file)).unwrap().replace("\r\n", "\n");
+    /// The first text after each `mark` in this file, with `x` for what is filled in.
+    fn texts(folder: &std::path::Path, file: &str, marks: &[&str]) -> Vec<String> {
+        let source = std::fs::read_to_string(folder.join(file)).unwrap().replace("\r\n", "\n");
         // Tests are at the end of a file, or after the function they are about.
         let mut code = String::new();
         let mut test = false;
@@ -143,16 +142,17 @@ mod tests {
     /// A reason that is new gets its few words here, or it is too long for the column.
     #[test]
     fn every_reason_of_our_own_has_a_short_one() {
+        let engine = crate::ui::rules::engine_source();
         let marks = ["bail!(", "anyhow!(", "ensure!(", "context("];
         let mut found = Vec::new();
         for file in ["audio/decode.rs", "audio/media_check.rs", "audio/mod.rs", "audio/wav.rs", "diarize/mod.rs", "diarize/nemotron.rs", "engines/cloud_api.rs", "engines/mod.rs", "engines/onnx_asr.rs", "engines/whisper.rs", "separation.rs", "compute.rs", "program.rs"] {
-            found.extend(texts(&format!("crates/speech-core/src/{file}"), &marks));
+            found.extend(texts(engine, file, &marks));
         }
         for file in ["worker/mod.rs", "worker/recording.rs"] {
-            found.extend(texts(&format!("apps/verbatim/src/{file}"), &marks));
+            found.extend(texts(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), file, &marks));
         }
-        found.extend(texts("crates/speech-core/src/http.rs", &["format!("]));
-        found.extend(texts("crates/speech-core/src/program.rs", &["format!("]));
+        found.extend(texts(engine, "http.rs", &["format!("]));
+        found.extend(texts(engine, "program.rs", &["format!("]));
         assert!(found.len() > 80, "the source is read: {found:#?}");
         // Nothing but what others said.
         let ours = |text: &&String| text.split(|c: char| !c.is_alphabetic()).any(|word| word.len() > 1);
@@ -162,9 +162,10 @@ mod tests {
 
     #[test]
     fn every_stage_of_our_own_has_a_short_one() {
+        let engine = crate::ui::rules::engine_source();
         let mut found = Vec::new();
         for file in ["diarize/mod.rs", "diarize/nemotron.rs", "engines/cloud_api.rs", "engines/onnx_asr.rs", "engines/whisper.rs", "separation.rs"] {
-            found.extend(texts(&format!("crates/speech-core/src/{file}"), &["progress("]));
+            found.extend(texts(engine, file, &["progress("]));
         }
         assert!(found.len() > 12, "the source is read: {found:#?}");
         let without: Vec<_> = found.iter().filter(|text| stage(&text.replace("x/x", "3/9").replace("/x", "/9")) == "Running").collect();

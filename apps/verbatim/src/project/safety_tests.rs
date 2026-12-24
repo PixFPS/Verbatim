@@ -132,6 +132,12 @@ fn long_and_odd_paths_save_and_load() {
     let dir = tempfile::tempdir().unwrap();
     let deep = (0..8).fold(dir.path().to_path_buf(), |d, i| d.join(format!("{i}{}", "é会👍".repeat(9))));
     for (i, name) in ["call.verbatim.json", "e\u{301} \u{202E}x.verbatim.json", "COM¹.verbatim.json", "NUL.verbatim.json", " lead.verbatim.json"].iter().enumerate() {
+        // Older versions of Windows, such as Server 2022, keep some of these names for devices.
+        let plain = fs::File::create_new(dir.path().join(name)).is_ok() && fs::remove_file(dir.path().join(name)).is_ok();
+        if !plain {
+            assert!(name.starts_with("COM") || name.starts_with("NUL"), "{name} is no device anywhere");
+            continue;
+        }
         for base in [dir.path(), deep.as_path()] {
             let path = base.join(name);
             let mut p = Project::new_empty("x".into());

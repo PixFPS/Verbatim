@@ -148,6 +148,8 @@ fn files_are_only_written_in_one_way() {
     // and the log of a program that runs.
     let known = [
         "stage.rs: ",
+        // Empty: only its time counts.
+        "mod.rs: let _ = fs::File::create(marker).and_then(|f| f.set_modified(SystemTime::now()));",
         "look.rs: ",
         "update.rs: let mut file = std::fs::File::create(&path)?;",
         "url_import.rs: let mut out = File::create(&part).context(",

@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # release.yml runs the same tests beside its build.
+  workflow_call:
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ permissions:
 jobs:
   test:
     runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -29,6 +32,13 @@ jobs:
 
       - name: Test the app
         shell: pwsh
+        env:
+          # Much faster to build, and the tests are the same. Releases keep the settings of Cargo.toml.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          # The usual folder is on a slow drive.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -36,5 +46,5 @@ jobs:
           $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
           $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
           $env:CMAKE_GENERATOR = 'Ninja'
-          cargo test --release --locked --workspace
+          cargo test --release --locked --workspace --no-fail-fast
           if ($LASTEXITCODE) { throw 'Tests failed' }

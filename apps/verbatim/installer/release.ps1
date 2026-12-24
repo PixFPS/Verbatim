@@ -2,6 +2,8 @@
 param(
     [string]$TargetDir = 'C:\vt-public-build',
     [switch]$CheckOnly,
+    # Only where the same commit is tested beside it, as in release.yml.
+    [switch]$SkipTests,
     [string]$Compiler = 'iscc.exe',
     [string]$SmokeModel,
     [string]$SmokeWav
@@ -70,8 +72,10 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
 ) -join [char]31
 cargo build --release --locked
 if ($LASTEXITCODE) { throw 'Release build failed.' }
-cargo test --release --locked
-if ($LASTEXITCODE) { throw 'Tests failed.' }
+if (!$SkipTests) {
+    cargo test --release --locked --no-fail-fast
+    if ($LASTEXITCODE) { throw 'Tests failed.' }
+}
 
 $exe = Join-Path $env:CARGO_TARGET_DIR 'release\verbatim.exe'
 $caches = @(Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'release\build') -Filter CMakeCache.txt -Recurse |
