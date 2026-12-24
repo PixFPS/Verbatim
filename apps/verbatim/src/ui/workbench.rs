@@ -5,7 +5,7 @@ use crate::project::{followed, format_timestamp, lines_now, EditAction, LineId, 
 use crate::theme::{
     self, muted, panel_frame, primary_button, sample_button, secondary_button, section_title,
     semibold, speaker_color, status_badge, BORDER, CONTROL, GREEN, INK, MUTED,
-    PANEL, accent, row_selected, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
+    PANEL, RED, accent, row_selected, TABLE_HEADER, TABLE_HEADER_TEXT, YELLOW, YELLOW_BG,
 };
 use crate::ui::components;
 use egui::{
@@ -155,19 +155,24 @@ enum VoiceNote {
     Named(String),
     /// It could be this known person.
     Maybe(String),
+    /// None of the known people.
+    Unknown,
 }
 
 fn voice_note(p: &Project, voice: usize, double: Option<usize>, known: &dyn Fn(&str) -> bool) -> Option<VoiceNote> {
     if let Some(into) = double {
         return Some(VoiceNote::Double(into));
     }
-    let found = p.recognized_in(voice)?;
-    if p.names[voice].trim() == found.name {
+    // Projects from 0.2.1-beta.1 only say whom the app recognized.
+    let compared = p.compared || !p.recognized.is_empty();
+    let unknown = compared.then_some(VoiceNote::Unknown);
+    let Some(found) = p.recognized_in(voice) else { return unknown };
+    if crate::voices::same_name(&p.names[voice], &found.name) {
         return Some(VoiceNote::Named(found.before.clone()));
     }
     // Not someone who was forgotten since, or who is another voice here.
     let free = known(&found.name) && !p.names.iter().any(|n| crate::voices::same_name(n, &found.name));
-    free.then(|| VoiceNote::Maybe(found.name.clone()))
+    if free { Some(VoiceNote::Maybe(found.name.clone())) } else { unknown }
 }
 
 /// How much room a line of the transcript needs, so only the lines on screen have to be
@@ -1394,12 +1399,13 @@ impl WorkbenchState {
                                 }
                             });
 
-                            // A calm note with one thing to do about it.
+                            // A calm note, mostly with one thing to do about it.
                             if let Some(note) = &note {
                                 let (dot, text, link, tip) = match note {
                                     VoiceNote::Double(into) => (YELLOW, format!("Sounds like {:02}", into + 1), "Merge", format!("Merge all lines from {:02} into {:02}", i + 1, into + 1)),
                                     VoiceNote::Named(before) => (GREEN, "Recognized by voice".into(), "Undo", if before.is_empty() { "Take the name away again".into() } else { format!("Call this voice {before} again") }),
                                     VoiceNote::Maybe(name) => (YELLOW, format!("Sounds like {name}"), "Use Name", format!("Call this voice {name}")),
+                                    VoiceNote::Unknown => (RED, "Voice not recognized".into(), "", String::new()),
                                 };
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -1407,14 +1413,18 @@ impl WorkbenchState {
                                     let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                                     ui.painter().circle_filled(dot_r.center(), 3.0, dot);
                                     crate::ui::page::name(ui, RichText::new(text).size(11.5).color(theme::INK_3), 76.0);
-                                    let link = egui::Button::new(RichText::new(link).size(11.5).color(accent()))
+                                    let button = egui::Button::new(RichText::new(link).size(11.5).color(accent()))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
                                         .min_size(Vec2::new(0.0, 18.0));
-                                    if ui.add(link).on_hover_text(tip).clicked() {
+                                    if link.is_empty() {
+                                        // As high as with a button.
+                                        ui.add_visible(false, button);
+                                    } else if ui.add(button).on_hover_text(tip).clicked() {
                                         match note {
                                             VoiceNote::Double(into) => trigger_merge_dup = Some((i, *into)),
                                             VoiceNote::Named(name) | VoiceNote::Maybe(name) => trigger_name = Some((i, name.clone())),
+                                            VoiceNote::Unknown => {}
                                         }
                                     }
                                 });

@@ -489,34 +489,36 @@ impl KnownVoices {
         let project = host.project.as_deref().filter(usable);
         let (mut learn, mut accept) = (None, None);
         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| scroll(ui, "known_voices", |ui| {
-            if let Some(p) = project {
-                ui.label(theme::section_title("In This Project"));
+            // Who is remembered is in the list below, first those of this project.
+            let mut here: Vec<(&String, usize)> = vec![];
+            let mut new = vec![];
+            for i in project.map(|p| p.rows.iter().map(|r| r.speaker).collect::<BTreeSet<_>>()).unwrap_or_default() {
+                let known = project.filter(|p| !p.is_unnamed(i)).and_then(|p| self.voices.name_like(p.names[i].trim()));
+                match known.and_then(|known| self.voices.get_key_value(known)) {
+                    None => new.push(i),
+                    Some((known, _)) if here.iter().all(|(name, _)| *name != known) => here.push((known, i)),
+                    Some(_) => {}
+                }
+            }
+            let size = vec2(132., 34.);
+            if let Some(p) = project.filter(|_| !new.is_empty()) {
+                ui.label(theme::section_title("New Voices"));
                 ui.add_space(4.);
-                let speakers: BTreeSet<usize> = p.rows.iter().map(|r| r.speaker).collect();
                 let found = self.suggestions(p);
-                for i in speakers {
-                    let name = if p.is_unnamed(i) { "" } else { p.names[i].trim() };
-                    let known = self.voices.name_like(name);
+                for i in new {
                     card(ui, |ui| components::own(ui, ("voice here", p.names.id(i)), |ui| {
                         row(
                             ui,
                             |ui| {
                                 ui.set_min_height(34.);
-                                let size = vec2(132., 34.);
                                 if let Some(m) = found.iter().find(|m| m.speaker == i) {
                                     if ui.add(primary_button("Use Name").min_size(size)).clicked() {
                                         accept = Some(m.clone());
                                     }
                                     let sounds = muted(format!("Sounds like {}  ·  similarity {:.2}", m.name, m.score)).color(INK);
                                     cut_name(ui, sounds, ui.available_width() * 0.4);
-                                } else if name.is_empty() {
+                                } else if p.is_unnamed(i) {
                                     ui.label(muted("Name this voice in Review to remember it"));
-                                } else if let Some(known) = known {
-                                    if !self.voices.outdated(known) {
-                                        ui.label(muted("Remembered"));
-                                    } else if ui.add_enabled(idle, secondary_button("Learn Again").min_size(size)).clicked() {
-                                        learn = Some(i);
-                                    }
                                 } else if ui.add_enabled(idle, secondary_button("Remember Voice").min_size(size)).clicked() {
                                     learn = Some(i);
                                 }
@@ -532,19 +534,26 @@ impl KnownVoices {
             if self.voices.is_empty() {
                 ui.label(muted("Nobody yet. Open a project, name a speaker in Review, then choose Remember Voice here."));
             }
-            for name in self.voices.keys() {
+            let others = self.voices.keys().filter(|name| here.iter().all(|(n, _)| n != name)).map(|name| (name, None));
+            for (name, speaker) in here.iter().map(|&(name, i)| (name, Some(i))).chain(others) {
+                let outdated = self.voices.outdated(name);
                 card(ui, |ui| components::own(ui, ("known voice", name), |ui| {
                     row(
                         ui,
                         |ui| {
+                            ui.set_min_height(34.);
                             if components::icon_button(ui, 30., true, &format!("Forget {name}"), crate::paint::paint_trash).on_hover_text("Forget this voice").clicked() {
                                 self.forgetting = Some(name.clone());
                             }
+                            if outdated && speaker.is_some() && ui.add_enabled(idle, secondary_button("Learn Again").min_size(size)).clicked() {
+                                learn = speaker;
+                            }
                         },
-                        |ui| cut_name(ui, semibold(name).color(INK), 0.),
+                        |ui| cut_name(ui, semibold(name).color(speaker.map_or(INK, theme::speaker_color)), 0.),
                     );
-                    if self.voices.outdated(name) {
-                        ui.add(Label::new(muted("Learned with an earlier speaker model. Open a project with this person and choose Learn Again.")).wrap());
+                    if outdated {
+                        let how = if speaker.is_some() { "Choose Learn Again." } else { "Open a project with this person and choose Learn Again." };
+                        ui.add(Label::new(muted(format!("Learned with an earlier speaker model. {how}"))).wrap());
                     }
                 }));
             }

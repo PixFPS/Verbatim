@@ -66,6 +66,9 @@ fn example_jobs(settings: &AppSettings) -> Vec<TranscriptionJobRecord> {
         job.progress = 0.4;
         job.stage = "Transcribing chunk 3/9 (30%)".into();
         job.duration_secs = (i != 1).then_some(3725.0);
+        if status == JobStatus::Completed {
+            job.stage = "Completed · 586 words fixed".into();
+        }
         job.project_path = (status == JobStatus::Completed).then(|| "C:\\Example\\bread.verbatim.json".into());
         job.error = (status == JobStatus::Failed).then(|| "The audio file could not be read because its header is damaged".into());
         jobs.push(job);
@@ -224,6 +227,10 @@ fn a_recognized_name_can_be_taken_back_and_used_again() {
     let mut s = session(dir.path(), vec2(1380.0, 840.0), 1.0, ActiveTab::Review, true);
     recognized(&mut s, "Cleo");
     let names = |s: &Session| s.app.workbench.project.as_ref().unwrap().names.to_vec();
+    // Every voice has a note, so all are equally far apart.
+    assert_eq!(s.all("Voice not recognized").len(), 1);
+    let numbers: Vec<f32> = ["01", "02", "03", "04"].iter().map(|n| s.all(n)[0].y).collect();
+    assert!(numbers.windows(3).all(|w| ((w[1] - w[0]) - (w[2] - w[1])).abs() < 0.6), "{numbers:?}");
     // The name is only in its box, so the note says whose voice it could be.
     assert_eq!((s.all("Recognized by voice").len(), s.all("Sounds like Cleo").len()), (1, 1));
     // The other Undo is the one for edits, below the transcript.
@@ -253,6 +260,30 @@ fn a_recognized_name_can_be_taken_back_and_used_again() {
     s.settle();
     assert_eq!(names(&s)[1], "Track 2 · Voice 1");
     assert!(s.all("Sounds like Bo").is_empty() && s.all("Use Name").is_empty());
+}
+
+/// New voices are at the top. Whoever is remembered is in one list: first the people of this
+/// project in their colors, then the others by name.
+#[test]
+fn known_voices_shows_the_people_of_this_project_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), vec2(1380.0, 1000.0), 1.0, ActiveTab::KnownVoices, true);
+    s.app.workbench.project.as_mut().unwrap().names[0] = "Zed".into();
+    know(&mut s, &["Cleo", "Zed", "Dan"]);
+    let y = |s: &Session, text: &str| s.find(text).y;
+    let order = ["New Voices", "ann", "Remembered", "Zed", "Bo", "Cleo", "Dan", "Kim"].map(|text| y(&s, text));
+    assert!(order.is_sorted(), "{order:?}");
+    for (name, color) in [("Zed", crate::theme::speaker_color(0)), ("Bo", crate::theme::speaker_color(1)), ("Dan", crate::theme::INK)] {
+        assert_eq!((s.all(name).len(), s.color(name)), (1, Some(color)), "{name}");
+    }
+    // Nobody new: only the list is left.
+    let p = s.app.workbench.project.as_mut().unwrap();
+    (p.names[2], p.names[3]) = ("Kim".into(), "bo".into());
+    s.settle();
+    assert!(s.all("New Voices").is_empty() && s.all("Remember Voice").is_empty());
+    let order = ["Remembered", "Zed", "Bo", "Kim", "Cleo", "Dan"].map(|text| y(&s, text));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(s.all("Bo").len(), 1, "two voices with one name are one person");
 }
 
 fn watch_lost(s: &mut Session) {

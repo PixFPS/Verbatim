@@ -56,28 +56,34 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .show(ui, |ui| {
-                // The smallest window has less room beside the title.
+                // Small windows have less room beside the title. There the words fixed are under the status.
+                let narrow = ui.available_width() < 900.0;
                 let [title_w, model_w, length_w, status_w, actions_w] =
-                    if ui.available_width() < 800.0 { [120.0, 148.0, 76.0, 150.0, 126.0] } else { [200.0, 170.0, 84.0, 210.0, 136.0] };
+                    if narrow { [120.0, 148.0, 76.0, 150.0, 126.0] } else { [200.0, 170.0, 84.0, 200.0, 136.0] };
                 // Cells paint their own background; gaps would show as stripes.
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                TableBuilder::new(ui)
+                let titles: &[&str] = if narrow { &["Title", "Model", "Length", "Status", ""] } else { &["Title", "Model", "Length", "Words Fixed", "Status", ""] };
+                let mut table = TableBuilder::new(ui)
                     .id_salt("queue_jobs_table")
                     .max_scroll_height(table_h)
                     .min_scrolled_height(table_h)
                     .cell_layout(Layout::left_to_right(Align::Center))
                     .column(Column::remainder().at_least(title_w).clip(true)) // Title
                     .column(Column::exact(model_w)) // Model
-                    .column(Column::exact(length_w)) // Length
+                    .column(Column::exact(length_w)); // Length
+                if !narrow {
+                    table = table.column(Column::exact(108.0)); // Words Fixed
+                }
+                table
                     .column(Column::exact(status_w)) // Status
                     .column(Column::exact(actions_w)) // Actions
                     .header(34.0, |mut h| {
-                        for title in ["Title", "Model", "Length", "Status", ""] {
+                        for title in titles {
                             h.col(|ui| {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, TABLE_HEADER);
                                 ui.add_space(12.0);
                                 ui.label(
-                                    RichText::new(title)
+                                    RichText::new(*title)
                                         .font(FontId::new(12.5, FontFamily::Name(SEMIBOLD_FONT.into())))
                                         .color(TABLE_HEADER_TEXT),
                                 );
@@ -127,10 +133,18 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
                                 ui.label(crate::theme::mono(ui, dur, 12.5).color(MUTED));
                             });
 
+                            if !narrow {
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+                                    ui.add_space(12.0);
+                                    ui.label(crate::theme::mono(ui, words_fixed(job).unwrap_or("—"), 12.5).color(MUTED));
+                                });
+                            }
+
                             row.col(|ui| {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
                                 ui.add_space(12.0);
-                                status_cell(ui, job);
+                                status_cell(ui, job, narrow);
                             });
 
                             row.col(|ui| {
@@ -187,6 +201,12 @@ fn two_lines(ui: &mut Ui, top: RichText, bottom: RichText) {
     });
 }
 
+/// How many words the word packs corrected, which a finished job says in its stage.
+fn words_fixed(job: &TranscriptionJobRecord) -> Option<&str> {
+    let part = job.stage.split(" · ").find_map(|part| part.strip_suffix(" fixed"))?;
+    part.split(' ').next().filter(|_| job.status == JobStatus::Completed)
+}
+
 /// The line under the status: what went wrong, or why the result isn't what one expects.
 fn status_detail(job: &TranscriptionJobRecord) -> Option<Cow<'_, str>> {
     match job.status {
@@ -194,7 +214,6 @@ fn status_detail(job: &TranscriptionJobRecord) -> Option<Cow<'_, str>> {
         // A finished job can still carry a warning, such as a failed automatic export.
         _ if job.error.is_some() => job.error.as_deref().map(Cow::from),
         JobStatus::Completed if job.stage.ends_with("no speech found") => Some("No speech found".into()),
-        JobStatus::Completed if job.stage.ends_with(" fixed") => job.stage.split(" · ").nth(1).map(Cow::from),
         JobStatus::Canceled if job.stage.starts_with("Interrupted") => {
             Some(format!("Interrupted when {} closed", crate::spec::app_name()).into())
         }
@@ -212,19 +231,21 @@ fn finished_jobs_keep_their_warnings() {
         "created_at": "2026-01-01T00:00:00Z", "finished_at": null
     }))
     .unwrap();
-    assert_eq!(status_detail(&job).as_deref(), None);
+    assert_eq!((words_fixed(&job), status_detail(&job)), (None, None));
     job.stage = "Completed · no speech found".into();
     assert_eq!(status_detail(&job).as_deref(), Some("No speech found"));
     job.stage = "Completed · 3 words fixed".into();
-    assert_eq!(status_detail(&job).as_deref(), Some("3 words fixed"));
+    assert_eq!((words_fixed(&job), status_detail(&job)), (Some("3"), None), "it has its own column");
+    job.stage = "Completed · 1 word fixed · 2 voices recognized".into();
+    assert_eq!(words_fixed(&job), Some("1"));
     job.error = Some("Transcript saved. Auto-export failed: a.txt exists".into());
-    assert_eq!(status_detail(&job).as_deref(), job.error.as_deref());
+    assert_eq!((words_fixed(&job), status_detail(&job).as_deref()), (Some("1"), job.error.as_deref()));
     (job.status, job.error, job.stage) = (JobStatus::Canceled, None, "Interrupted on previous close".into());
     assert_eq!(status_detail(&job).as_deref(), Some("Interrupted when Verbatim closed"));
 }
 
 /// One small mark and a word; a progress bar while running; a second line when there is more to say.
-fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord) {
+fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord, narrow: bool) {
     let (word, color) = match job.status {
         JobStatus::Completed if job.error.is_some() => ("Done", YELLOW),
         JobStatus::Completed => ("Done", GREEN),
@@ -233,7 +254,8 @@ fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord) {
         JobStatus::Failed => ("Failed", RED),
         JobStatus::Canceled => ("Canceled", MUTED),
     };
-    let detail = status_detail(job);
+    let fixed = || words_fixed(job).filter(|_| narrow).map(|n| Cow::from(format!("{n} {} fixed", if n == "1" { "word" } else { "words" })));
+    let detail = status_detail(job).or_else(fixed);
     let height = match (job.status, detail.as_deref()) {
         (JobStatus::Running, _) => 24.0,
         (_, Some(_)) => 34.0,

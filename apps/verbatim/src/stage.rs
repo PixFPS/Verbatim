@@ -245,6 +245,18 @@ impl Session {
         found
     }
 
+    /// The color this text begins with.
+    pub fn color(&self, text: &str) -> Option<egui::Color32> {
+        fn search(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| search(s, text)),
+                egui::Shape::Text(t) if t.galley.text() == text => t.galley.job.sections.first().map(|s| s.format.color),
+                _ => None,
+            }
+        }
+        self.output.as_ref().unwrap().shapes.iter().find_map(|s| search(&s.shape, text))
+    }
+
     /// Whether this text is shown with its end left out.
     pub fn cut(&self, text: &str) -> bool {
         fn search(shape: &egui::Shape, text: &str) -> bool {

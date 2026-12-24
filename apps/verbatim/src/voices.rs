@@ -343,6 +343,7 @@ pub fn name_known(p: &mut Project, threads: usize, gpu: bool, progress: &Progres
         return Ok(0);
     }
     let found = suggest(p, &voices, &mut encoder(threads, gpu)?, Some(progress))?;
+    p.compared = true;
     Ok(note(p, found))
 }
 
@@ -471,6 +472,8 @@ mod tests {
         let who = |p: &Project, voice| p.recognized_in(voice).map(|r| (r.name.clone(), r.before.clone()));
         assert_eq!(who(&p, 1), Some(("Bo".into(), "Track 2 · Voice 1".into())));
         assert_eq!((who(&p, 0), who(&p, 2).unwrap().0), (None, "Cy".to_string()));
+        p.names[1] = "bo".into();
+        assert!(who(&p, 1).is_some(), "still the same person");
         p.names[1] = "Bob".into();
         assert_eq!(who(&p, 1), None, "someone knows better");
     }

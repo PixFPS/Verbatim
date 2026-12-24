@@ -1479,7 +1479,7 @@ fn known_voices_get_their_names_in_the_next_transcription() -> Result<()> {
     assert_eq!((stage.as_str(), &second.names[..]), ("Completed · 2 voices recognized", &["Ann".to_string(), "Bo".into()][..]));
     assert!((0..2).all(|v| second.recognized_in(v).is_some_and(|r| r.before.is_empty())));
     let (_, off) = run(next_call, &AppSettings { name_known_voices: false, ..on.clone() })?;
-    assert!(off.recognized.is_empty() && off.names.iter().all(String::is_empty));
+    assert!(second.compared && !off.compared && off.recognized.is_empty() && off.names.iter().all(String::is_empty));
     // A list that can't be read costs no transcript.
     std::fs::write(&list, "{")?;
     let (stage, damaged) = run(next_call, &on)?;

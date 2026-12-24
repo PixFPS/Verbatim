@@ -41,6 +41,9 @@ pub struct Project {
     /// Whom the app recognized while transcribing, by the [id](Names::id) of the voice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recognized: BTreeMap<String, Recognized>,
+    /// The app compared the voices with those it knows, also if it recognized nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compared: bool,
     #[serde(skip)]
     pub path: Option<PathBuf>,
     #[serde(skip)]
@@ -179,6 +182,7 @@ impl Project {
             audio_sources: HashMap::new(),
             recorded: None,
             recognized: BTreeMap::new(),
+            compared: false,
             path: None,
             is_vdesk_format: false,
             known: None,
@@ -207,7 +211,7 @@ impl Project {
     pub fn recognized_in(&self, voice: usize) -> Option<&Recognized> {
         let known = self.recognized.get(self.names.id(voice)?)?;
         let name = self.names[voice].trim();
-        (name == known.name || name == known.before).then_some(known)
+        (crate::voices::same_name(name, &known.name) || name == known.before).then_some(known)
     }
 
     pub fn named_speaker_count(&self) -> usize {
@@ -435,6 +439,7 @@ impl Project {
                 audio_sources,
                 recorded: None,
                 recognized: BTreeMap::new(),
+                compared: false,
                 path: Some(path.to_path_buf()),
                 is_vdesk_format: true,
                 known: None,
