@@ -1,4 +1,4 @@
-name: Test the workspace
+name: Test
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
           $p = Start-Process $file -ArgumentList 'install --accept-licenses --default-answer --confirm-command' -WindowStyle Hidden -Wait -PassThru
           if ($p.ExitCode) { throw 'Tool installation failed' }
 
-      - name: Test every app and the shared engine
+      - name: Test the app
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath

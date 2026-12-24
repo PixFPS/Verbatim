@@ -1,21 +1,31 @@
+use crate::focus::{Following, Named};
+use super::later::{arrived, Later};
 use crate::audio::recorder::{list_input_devices, AudioInputDevice, LiveRecorder};
 use crate::models::AsrBackend;
 use crate::project::format_timestamp;
 use crate::storage::AppSettings;
 use crate::theme::{
     self, danger_button, muted, panel_frame, primary_button, secondary_button, section_title,
-    semibold, status_badge, BORDER, GREEN, GREEN_BG, INK, MUTED, PURPLE, RED, RED_BG,
+    semibold, status_badge, BORDER, GREEN, GREEN_BG, INK, MUTED, accent, RED, RED_BG,
     SURFACE_SUNKEN, WAVEFORM_IDLE, YELLOW, YELLOW_BG,
 };
 use crate::ui::components;
-use egui::{CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
+use egui::{CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, Ui, Vec2};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+pub const DEVICE_LOST: &str = "The audio device was disconnected, so recording has stopped. Everything up to then is kept. Stop & Transcribe, then start a new recording.";
 
 pub struct RecorderViewState {
     pub devices: Vec<AudioInputDevice>,
     pub selected_device: usize,
+    /// After Refresh, as a driver can take a while to answer.
+    pub(super) looking: Option<Later<Vec<AudioInputDevice>>>,
     pub title: String,
+    /// The user wrote the title. Otherwise it is the time the recording starts.
+    pub title_typed: bool,
+    /// For a recording whose title is empty when it stops.
+    pub(super) started: String,
     pub live_transcribe: bool,
     pub diarize_on_finish: bool,
     pub speaker_count: usize,
@@ -30,10 +40,10 @@ impl Default for RecorderViewState {
         Self {
             devices,
             selected_device: 0,
-            title: format!(
-                "Recording · {}",
-                chrono::Local::now().format("%d %b %Y %H-%M")
-            ),
+            looking: None,
+            title: title_now(),
+            title_typed: false,
+            started: String::new(),
             live_transcribe: true,
             diarize_on_finish: false,
             speaker_count: 0,
@@ -42,6 +52,10 @@ impl Default for RecorderViewState {
             last_transcribed_samples: 0,
         }
     }
+}
+
+fn title_now() -> String {
+    format!("Recording · {}", chrono::Local::now().format("%d %b %Y %H-%M"))
 }
 
 pub enum RecorderAction {
@@ -53,12 +67,29 @@ pub enum RecorderAction {
         diarize: bool,
         speaker_count: usize,
     },
-    TriggerLiveChunk(Vec<f32>),
     StatusMessage(String),
 }
 
 impl RecorderViewState {
-    fn show_panel(&mut self, ui: &mut Ui, recorder: &mut LiveRecorder) -> RecorderAction {
+    /// The next stretch of a running recording to transcribe for the live preview, every few
+    /// seconds. Kept apart from drawing so the preview goes on while the window is minimized.
+    pub fn next_live_chunk(&mut self, ctx: &egui::Context, recorder: &mut LiveRecorder) -> Option<Vec<f32>> {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(3500);
+        if !self.live_transcribe || !recorder.active || recorder.paused.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Nothing else wakes the app while its window is hidden.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        if self.last_live_trigger.is_some_and(|t| t.elapsed() < EVERY) {
+            return None;
+        }
+        let (end, window) = recorder.preview_since(self.last_transcribed_samples)?;
+        self.last_transcribed_samples = end;
+        self.last_live_trigger = Some(Instant::now());
+        Some(window)
+    }
+
+    fn show_panel(&mut self, ui: &mut Ui, recorder: &mut LiveRecorder, offering: bool) -> RecorderAction {
         let mut action = RecorderAction::None;
 
         ui.horizontal(|ui| {
@@ -66,7 +97,9 @@ impl RecorderViewState {
             ui.add_space(8.0);
             if recorder.active {
                 let paused = recorder.paused.load(Ordering::Relaxed);
-                if paused {
+                if recorder.device_lost() {
+                    status_badge(ui, "Stopped", YELLOW, YELLOW_BG);
+                } else if paused {
                     status_badge(ui, "Paused", YELLOW, YELLOW_BG);
                 } else {
                     status_badge(ui, "● Recording", RED, RED_BG);
@@ -81,13 +114,21 @@ impl RecorderViewState {
         ));
         ui.add_space(12.0);
 
+        if !recorder.active && !self.title_typed {
+            let now = title_now();
+            if self.title != now {
+                self.title = now;
+            }
+        }
+
         // Controls Row (no trailing colons, consistent 38px controls)
         ui.horizontal_wrapped(|ui| {
+            // As high as the boxes, so the first label is level with the ones after it.
+            ui.set_row_height(36.0);
             ui.label(semibold("Title"));
-            ui.add_sized(
-                [220.0, 36.0],
-                TextEdit::singleline(&mut self.title).margin(Margin::symmetric(10, 7)),
-            );
+            let id = egui::Id::unique("recording_title");
+            let title = super::components::text_box(ui, id, [220.0, 36.0], Margin::symmetric(10, 9), &mut self.title, |edit| edit).accessible_name("Title");
+            self.title_typed |= title.changed();
 
             ui.add_space(8.0);
             ui.label(semibold("Input Device"));
@@ -96,21 +137,23 @@ impl RecorderViewState {
                 .get(self.selected_device)
                 .map(|d| d.name.as_str())
                 .unwrap_or("Default Microphone");
-            egui::ComboBox::from_id_salt("live_rec_device")
-                .width(280.0)
-                .selected_text(current_dev)
-                .show_ui(ui, |ui| {
+            // Refresh stays beside it in a small window.
+            let device_w = (ui.max_rect().right() - ui.cursor().left() - 90.0).clamp(160.0, 280.0);
+            egui::ComboBox::from_id_salt("live_rec_device").show_named(ui, "Input Device", device_w, current_dev, |ui| {
                     for (i, d) in self.devices.iter().enumerate() {
                         ui.selectable_value(&mut self.selected_device, i, &d.name);
                     }
                 });
 
+            if let Some(devices) = arrived(&mut self.looking, ui.ctx()) {
+                self.devices = devices.unwrap_or_default();
+                self.selected_device = 0;
+            }
             if ui
-                .add_enabled(!recorder.active, secondary_button("Refresh").min_size(Vec2::new(0.0, 36.0)))
+                .add_enabled(!recorder.active && self.looking.is_none(), secondary_button("Refresh").min_size(Vec2::new(0.0, 36.0)))
                 .clicked()
             {
-                self.devices = list_input_devices();
-                self.selected_device = 0;
+                self.looking = Some(Later::start(list_input_devices));
             }
         });
 
@@ -123,7 +166,7 @@ impl RecorderViewState {
             if self.diarize_on_finish {
                 ui.add_space(6.0);
                 ui.label(muted("Speakers (0 = Auto)"));
-                ui.add(egui::DragValue::new(&mut self.speaker_count).range(0..=16));
+                ui.add(egui::DragValue::new(&mut self.speaker_count).range(0..=16)).accessible_name("Number of Speakers, 0 for Automatic");
             }
         });
 
@@ -139,15 +182,13 @@ impl RecorderViewState {
                 ui.horizontal(|ui| {
                     let dur = recorder.recorded_duration_secs();
                     ui.label(
-                        RichText::new(format_timestamp(dur))
-                            .monospace()
-                            .size(28.0)
+                        theme::mono(ui, format_timestamp(dur), 28.0)
                             .color(if recorder.active { INK } else { MUTED }),
                     );
                     ui.add_space(16.0);
 
                     let (rect, _) = ui.allocate_exact_size(
-                        Vec2::new((ui.available_width() - 16.0).max(200.0), 64.0),
+                        Vec2::new(ui.available_width().max(200.0), 64.0),
                         egui::Sense::hover(),
                     );
                     let painter = ui.painter_at(rect);
@@ -165,7 +206,7 @@ impl RecorderViewState {
                         let color = if p > 0.75 {
                             RED
                         } else if p > 0.2 {
-                            PURPLE
+                            accent()
                         } else {
                             WAVEFORM_IDLE
                         };
@@ -184,12 +225,19 @@ impl RecorderViewState {
                             self.live_preview_text.clear();
                             self.last_transcribed_samples = 0;
                             self.last_live_trigger = Some(Instant::now());
+                            self.started = title_now();
+                            if !self.title_typed || self.title.trim().is_empty() {
+                                self.title.clone_from(&self.started);
+                                self.title_typed = false;
+                            }
+                            recorder.set_title(&self.title);
                             action = RecorderAction::StartRecording;
                         }
                     } else {
                         let is_paused = recorder.paused.load(Ordering::Relaxed);
                         if ui
-                            .add(
+                            .add_enabled(
+                                !recorder.device_lost(),
                                 secondary_button(if is_paused { "Resume" } else { "Pause" })
                                     .min_size(Vec2::new(100.0, 38.0)),
                             )
@@ -212,10 +260,7 @@ impl RecorderViewState {
                                 );
                             } else {
                                 let title = if self.title.trim().is_empty() {
-                                    format!(
-                                        "Recording · {}",
-                                        chrono::Local::now().format("%d %b %Y %H-%M")
-                                    )
+                                    self.started.clone()
                                 } else {
                                     self.title.trim().to_string()
                                 };
@@ -232,7 +277,11 @@ impl RecorderViewState {
                             .add(danger_button("Discard").min_size(Vec2::new(96.0, 38.0)))
                             .clicked()
                         {
-                            recorder.discard();
+                            if let Err(e) = recorder.discard() {
+                                action = RecorderAction::StatusMessage(format!(
+                                    "Could not discard the recording, so it is under Unfinished Recordings: {e:#}"
+                                ));
+                            }
                             self.live_preview_text.clear();
                         }
                     }
@@ -241,19 +290,23 @@ impl RecorderViewState {
 
         if recorder.active && !recorder.paused.load(Ordering::Relaxed) {
             ui.ctx().request_repaint();
-            if self.live_transcribe {
-                let should_run = self
-                    .last_live_trigger
-                    .map(|t| t.elapsed().as_secs_f32() >= 3.5)
-                    .unwrap_or(true);
-                if should_run {
-                    if let Some((end, window)) = recorder.preview_since(self.last_transcribed_samples) {
-                        self.last_transcribed_samples = end;
-                        self.last_live_trigger = Some(Instant::now());
-                        action = RecorderAction::TriggerLiveChunk(window);
-                    }
-                }
-            }
+        }
+
+        if recorder.active {
+            recorder.set_title(&self.title);
+        }
+        if recorder.device_lost() {
+            ui.add_space(10.0);
+            ui.label(semibold(DEVICE_LOST).color(YELLOW));
+        }
+        if let Some(warning) = recorder.disk_warning() {
+            ui.add_space(10.0);
+            ui.label(semibold(format!("{warning} Recording continues in memory. Keep the app open until you stop.")).color(YELLOW));
+        }
+
+        // In a small window, unfinished recordings need the room of the idle preview.
+        if offering && ui.available_height() < 150.0 {
+            return action;
         }
 
         ui.add_space(14.0);
@@ -269,7 +322,7 @@ impl RecorderViewState {
                 ScrollArea::vertical()
                     .max_height(h)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_following(ui, |ui| {
                         if self.live_preview_text.trim().is_empty() {
                             ui.label(muted(
                                 "Live transcript appears here as you speak. Whisper Tiny/Base or Moonshine gives the lowest latency.",
@@ -287,12 +340,13 @@ impl RecorderViewState {
         action
     }
 
-    pub fn show(&mut self, ui: &mut Ui, settings: &AppSettings, recorder: &mut LiveRecorder) -> RecorderAction {
+    /// `offering` is whether unfinished recordings are listed below.
+    pub fn show(&mut self, ui: &mut Ui, settings: &AppSettings, recorder: &mut LiveRecorder, offering: bool) -> RecorderAction {
         components::page_header(ui, "Record", None, |_| {});
         if settings.default_backend == AsrBackend::OpenAiApi {
             ui.label(semibold("API mode sends live preview and recorded audio to the active API profile."));
             ui.add_space(8.0);
         }
-        panel_frame().show(ui, |ui| self.show_panel(ui, recorder)).inner
+        panel_frame().show(ui, |ui| self.show_panel(ui, recorder, offering)).inner
     }
 }

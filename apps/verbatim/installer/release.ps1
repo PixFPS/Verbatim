@@ -19,7 +19,7 @@ function Assert-PublicFile([string]$Path) {
     $text = [Text.Encoding]::ASCII.GetString($bytes)
     # Check ASCII and unaligned UTF-16LE paths without printing any matched secrets.
     foreach ($value in @($text, $text.Replace([string][char]0, ''))) {
-        if ($value -match '(?i)[a-z]:[\\/]Users[\\/][^\\/\s]+' -or
+        if ($value -match '(?i)[a-z]:[\\/]+Users[\\/]+[^\\/\s]+' -or
             $value -cmatch '(?:sk-|ghp_|github_pat_|hf_)[A-Za-z0-9_-]{24,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----') {
             throw "Possible local path or secret in $Path"
         }
@@ -35,20 +35,23 @@ if ($LASTEXITCODE -ne 0 -or !$tracked.Count) { throw 'No Git index found.' }
 git -C $root diff --quiet
 if ($LASTEXITCODE -ne 0) { throw 'Review and stage source edits before packaging.' }
 $allowed = '^(' + (@(
-    '\.cargo/(config\.toml|whisper-vulkan\.cmake)'
+    '\.cargo/(config\.toml|local\.example\.toml|whisper-vulkan\.cmake)|(check-public|pin)\.ps1'
     '\.gitattributes|\.gitignore|SECURITY\.md|LICENSE|README\.md|Cargo\.(lock|toml)|\.github/workflows/[\w-]+\.yml'
-    'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|logos/[\w-]+\.png|verbatim\.ico)|src/[\w/-]+\.rs|installer/(Verbatim\.iss|release\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
-    'crates/[\w-]+/(Cargo\.toml|build\.rs|README\.md|src/[\w/-]+\.rs|src/common_words\.txt)'
+    'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|logos/[\w-]+\.png|verbatim\.ico)|(src|tests)/[\w/-]+\.rs|installer/(Verbatim\.iss|(notices|release)\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
+    'build-support/(Cargo\.toml|installer\.iss|windows\.rs)'
 ) -join '|') + ')$'
 foreach ($path in $tracked) {
     if ($path -cnotmatch $allowed) {
-        throw "Unexpected file in release index: $path"
+        throw "Not a public file: $path. Releases are built from the public branch."
     }
     $full = Join-Path $root $path
     if ((Get-Item -Force -LiteralPath $full).Length -gt 1MB) { throw "Oversized source file: $path" }
     Assert-PublicFile $full
 }
-$payload = @(Get-Content installer\Verbatim.iss | Where-Object { $_ -match '^Source:' })
+& "$root/check-public.ps1"
+# The engine must come from a commit anyone can fetch, never from a local folder.
+& "$root/pin.ps1" -Check
+$payload = @(Get-Content installer\Verbatim.iss, ..\..\build-support\installer.iss | Where-Object { $_ -match '^\s*Source:' })
 $expected = @('..\dist\{#MyAppExeName}', '..\dist\DirectML.dll', '..\assets\verbatim.ico', '..\..\..\LICENSE', '..\assets\fonts\OFL.txt', '..\THIRD-PARTY-NOTICES')
 if ($payload.Count -ne $expected.Count) { throw 'Unexpected installer file count.' }
 foreach ($entry in $expected) {

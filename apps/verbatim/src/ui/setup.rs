@@ -1,11 +1,13 @@
+use crate::focus::Named;
 use crate::audio::find_ffmpeg;
 use crate::models::download::{setup_downloads, DownloadProgress};
 use crate::models::{
     catalog, find_spec, is_model_installed, AsrBackend, ModelSpec, FFMPEG_ID, RECOMMENDED_ASR_ID,
 };
 use crate::storage::AppSettings;
-use crate::theme::{self, muted, primary_button, secondary_button, semibold, PURPLE};
-use crate::ui::models_view::display_name;
+use crate::theme::{self, muted, primary_button, secondary_button, semibold, accent};
+use crate::ui::later::{arrived, Later};
+use crate::ui::models_view::{detail_line, display_name, format_size, NvidiaStatus};
 use egui::{Align, Layout, Ui};
 use std::collections::{HashMap, VecDeque};
 
@@ -18,8 +20,10 @@ pub enum SetupAction {
 
 pub struct Setup {
     selected: &'static str,
-    // None on the model picker. Probe PATH only when advancing to the video step.
+    /// None on the model picker. Looked for only when advancing to the video step.
     ffmpeg_available: Option<bool>,
+    /// Going there as soon as that is known.
+    looking: Option<Later<bool>>,
     pub queue: VecDeque<ModelSpec>,
     total: usize,
     pub error: Option<String>,
@@ -30,6 +34,7 @@ impl Default for Setup {
         Self {
             selected: RECOMMENDED_ASR_ID,
             ffmpeg_available: None,
+            looking: None,
             queue: VecDeque::new(),
             total: 0,
             error: None,
@@ -46,7 +51,10 @@ impl Setup {
 
     pub fn choose_model(&mut self, id: &'static str, settings: &AppSettings) {
         self.selected = id;
-        self.ffmpeg_available = Some(find_ffmpeg(&settings.ffmpeg_override).is_some());
+        let path = settings.ffmpeg_override.clone();
+        let mut looking = Later::start(move || find_ffmpeg(&path).is_some());
+        self.ffmpeg_available = looking.poll().map(|found| found.unwrap_or(false));
+        self.looking = self.ffmpeg_available.is_none().then_some(looking);
         self.error = None;
     }
 
@@ -68,29 +76,34 @@ impl Setup {
         downloads: &HashMap<String, DownloadProgress>,
     ) -> SetupAction {
         let mut action = SetupAction::None;
+        if let Some(found) = arrived(&mut self.looking, ui.ctx()) {
+            self.ffmpeg_available = Some(found.unwrap_or(false));
+        }
         ui.add_space(((ui.available_height() - 390.0) * 0.35).max(0.0));
         theme::centered(ui, 740.0, |ui| {
             theme::panel_frame().inner_margin(26).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(current) = self.queue.front() {
                     let step = self.total - self.queue.len() + 1;
-                    ui.label(semibold(format!("Installing {step} of {}", self.total)).color(PURPLE));
+                    ui.label(semibold(format!("Installing {step} of {}", self.total)).color(accent()));
                     ui.label(theme::section_title(display_name(current)));
                     ui.add_space(10.0);
-                    if let Some(p) = downloads.get(current.id) {
-                        let fraction = p.bytes_total.map(|n| p.bytes_done as f32 / n.max(1) as f32);
+                    // Also in the moment before it starts, so that nothing jumps.
+                    {
+                        let p = downloads.get(current.id);
+                        let fraction = p.and_then(|p| Some(p.bytes_done as f32 / p.bytes_total?.max(1) as f32));
                         ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                            .desired_width(ui.available_width()).desired_height(8.0).fill(PURPLE));
-                        let status = match fraction {
-                            Some(f) if f >= 1.0 && current.id == FFMPEG_ID => "Verifying and unpacking FFmpeg…".into(),
-                            Some(f) => format!("File {} of {}  ·  {:.0}%  ·  {:.1} MB/s", p.file_index, p.file_count, f * 100.0, p.speed_mb_s),
-                            None if p.bytes_done > 0 => format!("{:.1} MB downloaded", p.bytes_done as f64 / 1e6),
-                            None => "Connecting…".into(),
+                            .desired_width(ui.available_width()).desired_height(8.0).fill(accent()));
+                        let status = match (p, fraction) {
+                            (Some(_), Some(f)) if f >= 1.0 && current.id == FFMPEG_ID => "Verifying and unpacking FFmpeg…".into(),
+                            (Some(p), Some(f)) => format!("File {} of {}  ·  {:.0}%  ·  {:.1} MB/s", p.file_index, p.file_count, f * 100.0, p.speed_mb_s),
+                            (Some(p), None) if p.bytes_done > 0 => format!("{:.1} MB downloaded", p.bytes_done as f64 / 1e6),
+                            _ => "Connecting…".into(),
                         };
                         ui.horizontal(|ui| {
                             ui.label(muted(status));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(secondary_button("Cancel")).clicked() {
+                                if ui.add_enabled(p.is_some(), secondary_button("Cancel")).clicked() {
                                     action = SetupAction::Cancel(current.id.to_string());
                                 }
                             });
@@ -101,18 +114,18 @@ impl Setup {
 
                 let selected = find_spec(self.selected).expect("setup selection is a catalog model");
                 if let Some(available) = self.ffmpeg_available {
-                    ui.label(semibold("2 of 2  /  Video support").color(PURPLE));
+                    ui.label(semibold("2 of 2  /  Video support").color(accent()));
                     ui.label(theme::page_title(if available { "FFmpeg is already available" } else { "Include FFmpeg?" }));
                     let ffmpeg = find_spec(FFMPEG_ID).unwrap();
                     if available {
-                        ui.label("Verbatim can use your existing copy for additional video and audio formats.");
+                        ui.label(format!("{} can use your existing copy for additional video and audio formats.", crate::spec::app_name()));
                     } else {
-                        ui.label(format!("FFmpeg adds support for Opus, AC3, DTS, AVI and WMV ({} MB).", ffmpeg.size_mb));
+                        ui.label(format!("FFmpeg adds support for Opus, AC3, DTS, AVI, WMV and TS ({}).", format_size(ffmpeg.size_mb)));
                         ui.label(muted("Most MP4 and MKV files work without it. You can add it later in Models."));
                     }
                     ui.add_space(8.0);
                     ui.label(semibold(display_name(&selected)));
-                    ui.label(muted("Includes speaker identification and voice activity detection."));
+                    ui.label(muted("Includes Speaker Identification and Voice Activity Detection."));
                     if let Some(error) = &self.error {
                         ui.colored_label(theme::RED, error);
                     }
@@ -126,9 +139,9 @@ impl Setup {
                             let label = if available {
                                 let base: u64 = setup_downloads(self.selected, false, is_model_installed)
                                     .iter().map(|m| m.size_mb).sum();
-                                format!("Download · {base} MB")
+                                format!("Download · {}", format_size(base))
                             } else {
-                                format!("Include FFmpeg · +{} MB", ffmpeg.size_mb)
+                                format!("Include FFmpeg · +{}", format_size(ffmpeg.size_mb))
                             };
                             if ui.add(primary_button(&label)).clicked() {
                                 action = SetupAction::Start { include_ffmpeg: !available };
@@ -139,33 +152,31 @@ impl Setup {
                         });
                     });
                 } else {
-                    ui.label(semibold("1 of 2  /  Local setup").color(PURPLE));
+                    ui.label(semibold("1 of 2  /  Local setup").color(accent()));
                     ui.label(theme::page_title("Choose a transcription model"));
                     ui.add_space(6.0);
                     let label = |m: &ModelSpec| {
                         let hint = if m.id == RECOMMENDED_ASR_ID { "  ·  Recommended" } else { "" };
-                        format!("{}  ·  {} MB{hint}", display_name(m), m.size_mb)
+                        format!("{}  ·  {}{hint}", display_name(m), format_size(m.size_mb))
                     };
-                    egui::ComboBox::from_id_salt("setup_model")
-                        .width(ui.available_width())
-                        .selected_text(label(&selected))
-                        .show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("setup_model").show_named(ui, "Model", ui.available_width(), label(&selected), |ui| {
                             for m in catalog().iter().filter(|m| m.backend.is_some() && m.is_offered()) {
                                 ui.selectable_value(&mut self.selected, m.id, label(m));
                             }
                         });
-                    ui.label(muted(format!("{}  ·  {}", selected.languages, selected.description)));
+                    // One line for each, the same as on the Models page.
+                    ui.add(egui::Label::new(muted(detail_line(&selected, NvidiaStatus::None))).truncate());
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(semibold("Included automatically"));
-                    ui.label(muted("Speaker Identification labels voices. Voice Activity Detection finds speech and trims silence."));
+                    ui.label(muted("Speaker Identification finds out who speaks. Voice Activity Detection finds speech and skips silence."));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.add(secondary_button("Open Existing Project")).clicked() {
                             action = SetupAction::OpenProject;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(primary_button("Continue")).clicked() {
+                            if ui.add_enabled(self.looking.is_none(), primary_button("Continue")).clicked() {
                                 self.choose_model(self.selected, settings);
                             }
                         });

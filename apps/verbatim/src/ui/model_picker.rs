@@ -1,3 +1,4 @@
+use crate::focus::Named;
 use crate::models::{installed_models, AsrBackend, LocalModel};
 use crate::storage::AppSettings;
 use crate::theme::semibold;
@@ -6,7 +7,7 @@ use egui::{ComboBox, Ui};
 /// Model name, hardware line and whether it runs on the GPU, for the engine card and status bar.
 pub fn engine_summary(settings: &AppSettings) -> (String, String, bool) {
     if settings.default_backend == AsrBackend::OpenAiApi {
-        let profile = settings.api_profiles.get(settings.active_api_profile);
+        let profile = settings.active_profile();
         let model = profile
             .map(|p| p.model.trim())
             .filter(|m| !m.is_empty())
@@ -27,8 +28,13 @@ pub fn engine_summary(settings: &AppSettings) -> (String, String, bool) {
         });
     let gpu = match settings.default_backend {
         AsrBackend::WhisperCpp => cfg!(feature = "vulkan").then_some("Whisper.cpp · Vulkan GPU"),
-        _ if crate::models::gpu_pack::is_active() => Some("ONNX · NVIDIA CUDA"),
-        _ => Some("ONNX · DirectML"),
+        // Faster on the processor than on any graphics card.
+        AsrBackend::MoonshineOnnx => None,
+        _ => match crate::ui::models_view::parakeet_runs_on(settings.use_gpu) {
+            "NVIDIA CUDA" => Some("NVIDIA GPU · CUDA"),
+            "DirectML" => Some("GPU · DirectML"),
+            _ => None,
+        },
     }
     .filter(|_| settings.use_gpu);
     match gpu {
@@ -75,18 +81,15 @@ pub fn show(
     select_installed(backend, id, &installed);
     let local_missing = installed.is_empty() && *backend != AsrBackend::OpenAiApi;
     ui.label(semibold(if defaults {
-        "Default Backend"
+        "Default Engine"
     } else {
         "Engine"
     }));
-    ComboBox::from_id_salt("installed_engine")
-        .width(width)
-        .selected_text(if local_missing {
+    ComboBox::from_id_salt("installed_engine").show_named(ui, "Engine", width, if local_missing {
             "No local models installed"
         } else {
             backend.label()
-        })
-        .show_ui(ui, |ui| {
+        }, |ui| {
             for &b in AsrBackend::ALL {
                 if b == AsrBackend::OpenAiApi || installed.iter().any(|m| m.backend == b) {
                     ui.selectable_value(backend, b, b.label());
@@ -102,10 +105,7 @@ pub fn show(
             "Model"
         }));
         if let Some(current) = installed.iter().find(|m| m.id == *id) {
-            ComboBox::from_id_salt("installed_model")
-                .width(width)
-                .selected_text(label(current))
-                .show_ui(ui, |ui| {
+            ComboBox::from_id_salt("installed_model").show_named(ui, "Model", width, label(current), |ui| {
                     for m in installed.iter().filter(|m| m.backend == *backend) {
                         ui.selectable_value(id, m.id.clone(), label(m));
                     }
@@ -114,7 +114,8 @@ pub fn show(
             ui.label("Download a transcription model in Models.");
         }
         ui.end_row();
-    } else if !defaults {
+    } else {
+        // In the place of the model, so the rows below stay where they are.
         ui.label(semibold("Privacy"));
         ui.label("Audio and prompt go to the active API profile.");
         ui.end_row();

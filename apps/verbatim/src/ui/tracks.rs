@@ -1,9 +1,11 @@
+use crate::focus::Named;
 use crate::audio::{
     builtin_decodable_tracks, default_track_selection, probe_audio_tracks, AudioTrackInfo,
 };
 use crate::storage::{AppSettings, TrackSelection, TranscriptionJobRecord};
-use crate::theme::semibold;
-use egui::{ComboBox, Ui};
+use crate::focus::Following;
+use crate::theme::{muted, semibold};
+use egui::{Align, ComboBox, Layout, ScrollArea, Ui, Vec2};
 use std::path::Path;
 
 pub struct FileTracks {
@@ -14,13 +16,24 @@ pub struct FileTracks {
 }
 
 impl FileTracks {
-    pub fn probe(path: &Path, settings: &AppSettings, ffmpeg: bool) -> Self {
+    fn probe(path: &Path, settings: &AppSettings, ffmpeg: bool) -> Self {
         let tracks = probe_audio_tracks(path, &settings.ffmpeg_override);
         let mut file = Self::new(tracks, settings);
         if !ffmpeg {
             file.builtin = Some(builtin_decodable_tracks(path));
         }
         file
+    }
+
+    /// Looks into all of these files, a few at a time. Each asks another program, which can take
+    /// seconds.
+    pub fn probe_all(files: &[std::path::PathBuf], settings: &AppSettings, ffmpeg: bool) -> Vec<Self> {
+        files.chunks(4).flat_map(|some| {
+            std::thread::scope(|scope| {
+                let looking: Vec<_> = some.iter().map(|path| scope.spawn(|| Self::probe(path, settings, ffmpeg))).collect();
+                looking.into_iter().map(|file| file.join().unwrap_or_else(|_| Self::new(vec![], settings))).collect::<Vec<_>>()
+            })
+        }).collect()
     }
 
     pub fn from_merged_files(files: &[std::path::PathBuf], settings: &AppSettings) -> Self {
@@ -84,6 +97,17 @@ impl FileTracks {
         }
     }
 
+    /// Selects these tracks if the file has them all.
+    pub fn choose(&mut self, wanted: &TrackSelection) {
+        if !wanted.checked.is_empty() && wanted.checked.iter().chain(&wanted.mic).all(|&i| i < self.tracks.len()) {
+            self.selection = TrackSelection { checked: vec![], mic: None };
+            for &i in wanted.checked.iter().chain(&wanted.mic) {
+                self.set_checked(i, true);
+            }
+            self.selection.mic = wanted.mic;
+        }
+    }
+
     pub fn remember(&self, settings: &mut AppSettings) {
         settings
             .track_selections
@@ -140,49 +164,68 @@ impl FileTracks {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Two rows of a grid. They take the same room for every file, also for one that is still
+    /// being looked at, so nothing below them moves when the tracks are known.
+    pub fn rows(mut file: Option<&mut Self>, ui: &mut Ui) {
         ui.label(semibold("Audio Tracks"));
-        ui.vertical(|ui| {
-            ui.set_width(340.0);
-            if self.tracks.is_empty() {
-                ui.label("No audio tracks detected.");
+        let height = ui.spacing().interact_size.y;
+        ui.allocate_ui_with_layout(Vec2::new(340.0, height), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(Vec2::new(340.0, height));
+            match &file {
+                None => { ui.label(muted("Looking for audio tracks…")); }
+                Some(file) if file.tracks.is_empty() => { ui.label("No audio tracks detected."); }
+                Some(_) => {}
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                for i in 0..self.tracks.len() {
-                    let mut checked = self.selection.checked.contains(&i);
-                    let response = ui
-                        .checkbox(&mut checked, (i + 1).to_string())
-                        .on_hover_text(self.tracks[i].display_label());
-                    if response.changed() {
-                        self.set_checked(i, checked);
-                    }
-                }
-            });
+            if let Some(file) = file.as_deref_mut().filter(|f| !f.tracks.is_empty()) {
+                file.checkboxes(ui);
+            }
         });
         ui.end_row();
 
-        if self.tracks.len() > 1 || self.has_mic() {
-            ui.label(semibold("Mic Track"));
-            let label = self
+        ui.label(semibold("Mic Track"));
+        let mut none = Self { tracks: vec![], layout: String::new(), selection: TrackSelection { checked: vec![], mic: None }, builtin: None };
+        let file = file.unwrap_or(&mut none);
+        ui.add_enabled_ui(file.tracks.len() > 1 || file.has_mic(), |ui| {
+            let label = file
                 .selection
                 .mic
-                .map(|i| self.tracks[i].display_label())
+                .map(|i| file.tracks[i].display_label())
                 .unwrap_or_else(|| "None".to_owned());
-            ComboBox::from_id_salt("dlg_mic_track")
-                .width(340.0)
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.selection.mic, None, "None");
-                    for &i in &self.selection.checked {
+            ComboBox::from_id_salt("dlg_mic_track").show_named(ui, "Your Microphone Track", 340.0, label, |ui| {
+                    ui.selectable_value(&mut file.selection.mic, None, "None");
+                    for &i in &file.selection.checked {
                         ui.selectable_value(
-                            &mut self.selection.mic,
+                            &mut file.selection.mic,
                             Some(i),
-                            self.tracks[i].display_label(),
+                            file.tracks[i].display_label(),
                         );
                     }
                 });
-            ui.end_row();
+        });
+        ui.end_row();
+    }
+
+    fn checkboxes(&mut self, ui: &mut Ui) {
+        // More than fit in one row scroll sideways.
+        const FIT: usize = 7;
+        if self.tracks.len() > FIT {
+            ui.spacing_mut().interact_size.y = 20.0;
+            ScrollArea::horizontal().id_salt("dlg_tracks").max_width(340.0).show_following(ui, |ui| ui.horizontal(|ui| self.each_checkbox(ui)));
+        } else {
+            self.each_checkbox(ui);
+        }
+    }
+
+    fn each_checkbox(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for i in 0..self.tracks.len() {
+            let mut checked = self.selection.checked.contains(&i);
+            let response = ui
+                .checkbox(&mut checked, (i + 1).to_string())
+                .on_hover_text(self.tracks[i].display_label());
+            if response.changed() {
+                self.set_checked(i, checked);
+            }
         }
     }
 }
@@ -215,13 +258,15 @@ mod tests {
                 egui::Pos2::ZERO,
                 egui::vec2(540.0, 360.0),
             ));
-            ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     egui::Grid::new("tracks")
                         .num_columns(2)
-                        .show(ui, |ui| file.show(ui));
+                        .show(ui, |ui| FileTracks::rows(Some(file), ui));
                 });
-            })
+            });
+            output.textures_delta.clear();
+            output
         };
         let _ = frame(&mut file);
         let output = frame(&mut file);
@@ -264,6 +309,18 @@ mod tests {
         assert_eq!(job.mic_track, None);
         assert_eq!(job.audio_tracks, [1, 4]);
         assert_eq!(FileTracks::new(tracks(1), &settings).selection.checked, [0]);
+    }
+
+    #[test]
+    fn a_choice_made_ahead_needs_all_of_its_tracks() {
+        let wanted = TrackSelection { checked: vec![1], mic: Some(0) };
+        let mut two = FileTracks::new(tracks(2), &AppSettings::default());
+        two.choose(&wanted);
+        assert_eq!(two.selection, TrackSelection { checked: vec![0, 1], mic: Some(0) });
+        assert_eq!(two.main_count(), 1);
+        let mut one = FileTracks::new(tracks(1), &AppSettings::default());
+        one.choose(&wanted);
+        assert_eq!(one.selection, TrackSelection { checked: vec![0], mic: None });
     }
 
     #[test]

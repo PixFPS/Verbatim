@@ -1,8 +1,14 @@
+use crate::project::Project;
+use crate::ui::later::Later;
 use anyhow::{anyhow, Context, Result};
 use hound::{SampleFormat, WavReader};
-use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink};
+use rodio::mixer::Mixer;
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct PlaybackMeta {
@@ -18,17 +24,50 @@ pub struct PlaybackMeta {
 }
 
 pub struct AudioPlayer {
-    _stream: Option<OutputStream>,
-    stream_handle: Option<OutputStreamHandle>,
-    sink: Option<Sink>,
+    output: Option<MixerDeviceSink>,
+    sink: Option<Player>,
+    /// The line to play, being read. It can be on a slow drive, or in a format that is decoded
+    /// from its start.
+    reading: Option<Later<Result<Heard>>>,
     pub speed: f32,
     pub last_meta: Option<PlaybackMeta>,
-    started_at: Option<Instant>,
+    line: Arc<LineState>,
+}
+
+/// A part of a recording, and the file it is from.
+struct Heard {
+    path: PathBuf,
+    samples: Vec<f32>,
+    channels: u16,
+    sample_rate: u32,
+}
+
+/// There is nothing to play. Displays as a sentence for the user.
+#[derive(Debug)]
+pub(crate) struct NoAudio(pub(crate) String);
+
+impl std::fmt::Display for NoAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoAudio {}
+
+/// What the user is told when a line doesn't play.
+pub(crate) fn why_silent(error: &anyhow::Error) -> String {
+    if error.is::<NoAudio>() {
+        return error.to_string();
+    }
+    format!("Audio playback error: {}", speech_core::errors::explain(error))
 }
 
 impl AudioPlayer {
     pub fn new(speed: f32) -> Self {
-        match OutputStream::try_default() {
+        if super::is_silent() {
+            return Self::with_output(None, speed);
+        }
+        match DeviceSinkBuilder::open_default_sink() {
             Ok(output) => Self::with_output(Some(output), speed),
             Err(e) => {
                 tracing::warn!("Audio output device unavailable: {e}");
@@ -39,28 +78,24 @@ impl AudioPlayer {
 
     /// For tests: opens no device. cpal ties its device list to the first thread that asks
     /// for one, and test threads end while others still use it.
-    #[cfg(test)]
     pub fn silent() -> Self {
         Self::with_output(None, 1.0)
     }
 
-    fn with_output(output: Option<(OutputStream, OutputStreamHandle)>, speed: f32) -> Self {
-        let (stream, handle) = output.unzip();
+    fn with_output(output: Option<MixerDeviceSink>, speed: f32) -> Self {
         Self {
-            _stream: stream,
-            stream_handle: handle,
+            output,
             sink: None,
+            reading: None,
             speed: speed.clamp(0.5, 2.5),
             last_meta: None,
-            started_at: None,
+            line: Arc::default(),
         }
     }
 
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed.clamp(0.5, 2.5);
-        if let Some(sink) = &self.sink {
-            sink.set_speed(self.speed);
-        }
+        self.line.speed.store(self.speed.to_bits(), Relaxed);
     }
 
     pub fn is_playing(&self) -> bool {
@@ -71,18 +106,14 @@ impl AudioPlayer {
         if !self.is_playing() {
             return 0.0;
         }
-        if let (Some(started), Some(meta)) = (self.started_at, &self.last_meta) {
-            let elapsed = started.elapsed().as_secs_f64() * self.speed as f64;
-            return (elapsed / meta.duration_secs.max(0.05)).clamp(0.0, 1.0) as f32;
-        }
-        0.0
+        f32::from_bits(self.line.progress.load(Relaxed))
     }
 
     pub fn stop(&mut self) {
+        self.reading = None;
         if let Some(sink) = self.sink.take() {
             sink.stop();
         }
-        self.started_at = None;
     }
 
     pub fn replay(&mut self) -> Result<()> {
@@ -114,44 +145,167 @@ impl AudioPlayer {
         source_label: String,
         text_preview: String,
     ) -> Result<()> {
-        self.stop();
-        let handle = self
-            .stream_handle
-            .as_ref()
-            .ok_or_else(|| anyhow!("No audio output device available"))?;
-
-        let (samples, channels, sample_rate) = read_audio_slice(
-            audio_path,
-            (start_secs - 0.08).max(0.0),
-            end_secs + 0.13,
-            limit_secs,
-        )?;
-
-        if samples.is_empty() {
-            return Err(anyhow!("No audio data found at this timestamp"));
-        }
-
-        let duration_secs = samples.len() as f64 / (channels as f64 * sample_rate as f64);
-        let sink = Sink::try_new(handle)?;
-        sink.set_speed(self.speed);
-        sink.append(SamplesBuffer::new(channels, sample_rate, samples));
-        sink.play();
-
-        self.sink = Some(sink);
-        self.started_at = Some(Instant::now());
-        self.last_meta = Some(PlaybackMeta {
+        let path = audio_path.to_path_buf();
+        self.play_found(move || Ok(path), PlaybackMeta {
             row_index,
             start_secs,
             end_secs,
-            duration_secs,
+            duration_secs: 0.0,
             kind_label,
             source_label,
             text_preview,
             audio_path: audio_path.to_path_buf(),
             limit_secs,
-        });
+        })
+    }
+
+    /// Plays a line of a project, or a part of one, from the track `source`. Returns why it can't.
+    /// `meta` needs no path: the audio is looked for behind the window, as it can be on a slow drive.
+    pub fn play_from(&mut self, project: &Project, source: &str, meta: PlaybackMeta) -> Option<String> {
+        let place = Project { path: project.path.clone(), audio_sources: project.audio_sources.clone(), ..Project::new_empty(String::new()) };
+        let source = source.to_owned();
+        let find = move || {
+            place.resolve_audio_path(&source)
+                .ok_or_else(|| NoAudio(format!("Audio file for track '{source}' not found beside this project.")).into())
+        };
+        self.play_found(find, meta).err().map(|e| why_silent(&e))
+    }
+
+    /// Plays what `meta` says from the file that `find` returns, which may look for it on a disk.
+    /// Nobody waits for a slow one: it plays once it is read, and [`poll`](Self::poll) has what
+    /// went wrong then.
+    pub(crate) fn play_found(&mut self, find: impl FnOnce() -> Result<PathBuf> + Send + 'static, meta: PlaybackMeta) -> Result<()> {
+        self.stop();
+        let (start, end, limit) = ((meta.start_secs - 0.08).max(0.0), meta.end_secs + 0.13, meta.limit_secs);
+        let silent = self.output.is_none();
+        self.last_meta = Some(meta);
+        self.reading = Some(Later::start(move || {
+            let path = find()?;
+            anyhow::ensure!(!silent, "No audio output device available");
+            let (samples, channels, sample_rate) = read_audio_slice(&path, start, end, limit)?;
+            Ok(Heard { path, samples, channels, sample_rate })
+        }));
+        self.play_what_is_read()
+    }
+
+    /// Plays a line as soon as it is read. Returns why it doesn't.
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
+        self.reading.as_ref()?;
+        let failed = self.play_what_is_read().err();
+        if self.reading.is_some() {
+            ctx.request_repaint_after(crate::ui::later::SOON);
+        }
+        failed.map(|e| why_silent(&e))
+    }
+
+    fn play_what_is_read(&mut self) -> Result<()> {
+        let Some(read) = self.reading.as_mut().and_then(Later::poll) else { return Ok(()) };
+        self.reading = None;
+        let Heard { path, samples, channels, sample_rate } = read??;
+        let output = self.output.as_ref().context("No audio output device available")?;
+        if samples.is_empty() {
+            return Err(anyhow!("No audio data found at this timestamp"));
+        }
+
+        let duration_secs = samples.len() as f64 / (channels as f64 * sample_rate as f64);
+        let line = LineState::new(self.speed);
+        let rate = output.config().sample_rate();
+        let sink = queue_samples(output.mixer(), rate, line.clone(), channels, sample_rate, samples)?;
+
+        self.sink = Some(sink);
+        self.line = line;
+        if let Some(meta) = &mut self.last_meta {
+            (meta.duration_secs, meta.audio_path) = (duration_secs, path);
+        }
         Ok(())
     }
+}
+
+/// The line being played, shared with the sound thread.
+#[derive(Default)]
+struct LineState {
+    /// `f32` bits. May change in the middle of the line.
+    speed: AtomicU32,
+    /// `f32` bits, 0 to 1.
+    progress: AtomicU32,
+}
+
+impl LineState {
+    fn new(speed: f32) -> Arc<Self> {
+        Arc::new(Self { speed: speed.to_bits().into(), progress: 0.into() })
+    }
+}
+
+/// Reads a line at the current speed. rodio's own speed control waits for the next sound,
+/// because its mixer asks for the sample rate only when one starts. This one always reports
+/// the output's rate and changes how fast it moves through the samples instead.
+struct Line {
+    samples: Vec<f32>,
+    channels: ChannelCount,
+    /// The rate of the output.
+    rate: SampleRate,
+    /// Frames of `samples` per output frame, at normal speed.
+    step: f64,
+    /// In frames of `samples`.
+    position: f64,
+    channel: usize,
+    state: Arc<LineState>,
+}
+
+impl Iterator for Line {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let channels = usize::from(self.channels.get());
+        let frames = self.samples.len() / channels;
+        let frame = self.position as usize;
+        if frame >= frames {
+            return None;
+        }
+        let at = |frame: usize| self.samples[frame.min(frames - 1) * channels + self.channel];
+        let (a, b) = (at(frame), at(frame + 1));
+        let value = a + (b - a) * self.position.fract() as f32;
+        self.channel += 1;
+        if self.channel == channels {
+            self.channel = 0;
+            self.position += self.step * f64::from(f32::from_bits(self.state.speed.load(Relaxed)));
+            let progress = (self.position / frames as f64).min(1.0) as f32;
+            self.state.progress.store(progress.to_bits(), Relaxed);
+        }
+        Some(value)
+    }
+}
+
+impl Source for Line {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+fn queue_samples(
+    mixer: &Mixer,
+    rate: SampleRate,
+    state: Arc<LineState>,
+    channels: u16,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<Player> {
+    let channels = NonZero::new(channels).context("The audio has no channels")?;
+    let sample_rate = NonZero::new(sample_rate).context("The audio has no sample rate")?;
+    let step = f64::from(sample_rate.get()) / f64::from(rate.get());
+    let sink = Player::connect_new(mixer);
+    sink.append(Line { samples, channels, rate, step, position: 0.0, channel: 0, state });
+    sink.play();
+    Ok(sink)
 }
 
 fn read_audio_slice(
@@ -225,6 +379,58 @@ fn read_audio_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plays into rodio's mixer without a sound device.
+    #[test]
+    fn playback_keeps_level_and_follows_the_speed() {
+        let (stereo, rate) = (NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+        for (speed, seconds) in [(0.5, 2.0), (1.0, 1.0), (2.0, 0.5)] {
+            let (mixer, mut out) = rodio::mixer::mixer(stereo, rate);
+            let sink = queue_samples(&mixer, rate, LineState::new(speed), 1, 16_000, vec![0.25; 16_000]).unwrap();
+            assert!(!sink.empty());
+            let heard: Vec<f32> = out.by_ref().take(48_000 * 2 * 3).collect();
+            let loud = heard.iter().filter(|s| s.abs() > 0.2).count() as f64 / (48_000.0 * 2.0);
+            // rodio drops the last few hundredths of a second.
+            assert!((loud - seconds).abs() < 0.06, "speed {speed}: heard {loud} s, expected {seconds}");
+            assert!(heard.iter().all(|s| s.abs() < 0.26));
+            assert!(sink.empty(), "speed {speed}: still playing after the end");
+        }
+        let (mixer, mut out) = rodio::mixer::mixer(stereo, rate);
+        let sink = queue_samples(&mixer, rate, LineState::new(1.0), 1, 16_000, vec![0.25; 16_000]).unwrap();
+        assert!(out.by_ref().take(9_600).any(|s| s > 0.2));
+        sink.stop();
+        assert!(out.take(48_000).skip(9_600).all(|s| s.abs() < 0.01));
+        assert!(queue_samples(&mixer, rate, LineState::new(1.0), 0, 16_000, vec![]).is_err());
+    }
+
+    #[test]
+    fn a_new_speed_applies_in_the_middle_of_a_line() {
+        let (stereo, rate) = (NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+        let (mixer, mut out) = rodio::mixer::mixer(stereo, rate);
+        // Two seconds of a 200 Hz tone.
+        let tone = (0..32_000).map(|n| 0.5 * (n as f32 * 200.0 * std::f32::consts::TAU / 16_000.0).sin()).collect();
+        let line = LineState::new(1.0);
+        let sink = queue_samples(&mixer, rate, line.clone(), 1, 16_000, tone).unwrap();
+        let progress = || f32::from_bits(line.progress.load(Relaxed));
+
+        let mut heard: Vec<f32> = out.by_ref().take(48_000).collect(); // half a second
+        assert!((progress() - 0.25).abs() < 0.01, "{}", progress());
+        line.speed.store(2f32.to_bits(), Relaxed);
+        heard.extend(out.by_ref().take(48_000)); // one more second of the line
+        assert!((progress() - 0.75).abs() < 0.01, "{}", progress());
+        line.speed.store(0.5f32.to_bits(), Relaxed);
+        heard.extend(out.by_ref().take(48_000)); // a quarter second
+        assert!((progress() - 0.875).abs() < 0.01, "{}", progress());
+        assert!(!sink.empty());
+
+        // No click: the steepest step is that of the tone at double speed.
+        let left: Vec<f32> = heard.iter().step_by(2).copied().collect();
+        let steepest = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(steepest < 0.5 * 400.0 * std::f32::consts::TAU / 48_000.0 * 1.1, "{steepest}");
+
+        assert!(out.take(48_000 * 2).skip(48_000).all(|s| s == 0.0), "the line ends");
+        assert!(sink.empty());
+    }
 
     #[test]
     fn integer_wavs_play_at_their_real_level() {

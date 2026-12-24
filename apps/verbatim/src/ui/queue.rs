@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use crate::storage::{JobStatus, TranscriptionJobRecord};
 use crate::theme::{
-    self, danger_button, muted, secondary_button, semibold, status_badge, ACCENT_TINT_BG, BORDER,
-    GREEN, INK, MUTED, PANEL, PANEL_ALT, PURPLE, RED, SEMIBOLD_FONT, TABLE_HEADER,
+    self, danger_button, muted, secondary_button, semibold, status_badge, accent_tint_bg, BORDER,
+    GREEN, INK, MUTED, PANEL, PANEL_ALT, accent, RED, SEMIBOLD_FONT, TABLE_HEADER,
     TABLE_HEADER_TEXT, YELLOW,
 };
-use crate::ui::components;
+use crate::ui::{components, short};
 use egui::{Align, CornerRadius, FontFamily, FontId, Layout, RichText, Stroke, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
                 action = QueueAction::OpenNewRecording;
             }
             if running > 0 {
-                status_badge(ui, &format!("{running} running"), PURPLE, ACCENT_TINT_BG);
+                status_badge(ui, &format!("{running} running"), accent(), accent_tint_bg());
             }
         });
 
@@ -50,11 +51,14 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
         }
 
         let table_h = (ui.available_height() - 8.0).max(200.0);
-        egui::Frame::new()
+        let table = egui::Frame::new()
             .fill(PANEL)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .show(ui, |ui| {
+                // The smallest window has less room beside the title.
+                let [title_w, model_w, length_w, status_w, actions_w] =
+                    if ui.available_width() < 800.0 { [120.0, 148.0, 76.0, 150.0, 126.0] } else { [200.0, 170.0, 84.0, 210.0, 136.0] };
                 // Cells paint their own background; gaps would show as stripes.
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 TableBuilder::new(ui)
@@ -62,11 +66,11 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
                     .max_scroll_height(table_h)
                     .min_scrolled_height(table_h)
                     .cell_layout(Layout::left_to_right(Align::Center))
-                    .column(Column::remainder().at_least(200.0).clip(true)) // Title
-                    .column(Column::exact(170.0)) // Model
-                    .column(Column::exact(84.0)) // Length
-                    .column(Column::exact(210.0)) // Status
-                    .column(Column::exact(136.0)) // Actions
+                    .column(Column::remainder().at_least(title_w).clip(true)) // Title
+                    .column(Column::exact(model_w)) // Model
+                    .column(Column::exact(length_w)) // Length
+                    .column(Column::exact(status_w)) // Status
+                    .column(Column::exact(actions_w)) // Actions
                     .header(34.0, |mut h| {
                         for title in ["Title", "Model", "Length", "Status", ""] {
                             h.col(|ui| {
@@ -106,14 +110,21 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
                                 } else {
                                     "Text only"
                                 };
-                                two_lines(ui, RichText::new(model_name(&job.model_id)).size(13.0).color(INK), muted(mode));
+                                let name = model_name(&job.model_id);
+                                let room = ui.available_width();
+                                let fits = |name: &&str| ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(13.0), INK).size().x <= room;
+                                let shown = short::model(&name).into_iter().find(fits).unwrap_or(&name);
+                                let cell = ui.scope(|ui| two_lines(ui, RichText::new(shown).size(13.0).color(INK), muted(mode))).response;
+                                if shown != name {
+                                    cell.on_hover_text(&name);
+                                }
                             });
 
                             row.col(|ui| {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
                                 ui.add_space(12.0);
                                 let dur = job.duration_secs.map(format_length).unwrap_or_else(|| "—".to_string());
-                                ui.label(RichText::new(dur).monospace().size(12.5).color(MUTED));
+                                ui.label(crate::theme::mono(ui, dur, 12.5).color(MUTED));
                             });
 
                             row.col(|ui| {
@@ -124,7 +135,8 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
 
                             row.col(|ui| {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("job", &job.id))).layout(Layout::right_to_left(Align::Center));
+                                crate::focus::follow(ui, |ui| ui.scope_builder(own, |ui| {
                                     // The main button keeps one size and place in every state; the trash sits left of it.
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.add_space(10.0);
@@ -150,17 +162,18 @@ pub fn show_queue_view(ui: &mut Ui, jobs: &[TranscriptionJobRecord]) -> QueueAct
                                         }
                                     }
                                     if !matches!(job.status, JobStatus::Running | JobStatus::Queued)
-                                        && components::icon_button(ui, 30.0, true, crate::paint::paint_trash)
+                                        && components::icon_button(ui, 30.0, true, &format!("Delete {}", job.title), crate::paint::paint_trash)
                                             .on_hover_text("Delete…")
                                             .clicked()
                                     {
                                         action = QueueAction::DeleteJob(job.id.clone());
                                     }
-                                });
+                                }));
                             });
                         });
                     });
             });
+        super::components::round_corners(ui, table.response.rect, 12, crate::theme::BG);
     });
     action
 }
@@ -175,14 +188,16 @@ fn two_lines(ui: &mut Ui, top: RichText, bottom: RichText) {
 }
 
 /// The line under the status: what went wrong, or why the result isn't what one expects.
-fn status_detail(job: &TranscriptionJobRecord) -> Option<&str> {
+fn status_detail(job: &TranscriptionJobRecord) -> Option<Cow<'_, str>> {
     match job.status {
         JobStatus::Running | JobStatus::Queued => None,
         // A finished job can still carry a warning, such as a failed automatic export.
-        _ if job.error.is_some() => job.error.as_deref(),
-        JobStatus::Completed if job.stage.ends_with("no speech found") => Some("No speech found"),
-        JobStatus::Completed if job.stage.ends_with(" fixed") => job.stage.split(" · ").nth(1),
-        JobStatus::Canceled if job.stage.starts_with("Interrupted") => Some("Interrupted when Verbatim closed"),
+        _ if job.error.is_some() => job.error.as_deref().map(Cow::from),
+        JobStatus::Completed if job.stage.ends_with("no speech found") => Some("No speech found".into()),
+        JobStatus::Completed if job.stage.ends_with(" fixed") => job.stage.split(" · ").nth(1).map(Cow::from),
+        JobStatus::Canceled if job.stage.starts_with("Interrupted") => {
+            Some(format!("Interrupted when {} closed", crate::spec::app_name()).into())
+        }
         _ => None,
     }
 }
@@ -197,15 +212,15 @@ fn finished_jobs_keep_their_warnings() {
         "created_at": "2026-01-01T00:00:00Z", "finished_at": null
     }))
     .unwrap();
-    assert_eq!(status_detail(&job), None);
+    assert_eq!(status_detail(&job).as_deref(), None);
     job.stage = "Completed · no speech found".into();
-    assert_eq!(status_detail(&job), Some("No speech found"));
+    assert_eq!(status_detail(&job).as_deref(), Some("No speech found"));
     job.stage = "Completed · 3 words fixed".into();
-    assert_eq!(status_detail(&job), Some("3 words fixed"));
+    assert_eq!(status_detail(&job).as_deref(), Some("3 words fixed"));
     job.error = Some("Transcript saved. Auto-export failed: a.txt exists".into());
-    assert_eq!(status_detail(&job), job.error.as_deref());
+    assert_eq!(status_detail(&job).as_deref(), job.error.as_deref());
     (job.status, job.error, job.stage) = (JobStatus::Canceled, None, "Interrupted on previous close".into());
-    assert_eq!(status_detail(&job), Some("Interrupted when Verbatim closed"));
+    assert_eq!(status_detail(&job).as_deref(), Some("Interrupted when Verbatim closed"));
 }
 
 /// One small mark and a word; a progress bar while running; a second line when there is more to say.
@@ -213,13 +228,13 @@ fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord) {
     let (word, color) = match job.status {
         JobStatus::Completed if job.error.is_some() => ("Done", YELLOW),
         JobStatus::Completed => ("Done", GREEN),
-        JobStatus::Running => ("Running", PURPLE),
+        JobStatus::Running => ("Running", accent()),
         JobStatus::Queued => ("Waiting", YELLOW),
         JobStatus::Failed => ("Failed", RED),
         JobStatus::Canceled => ("Canceled", MUTED),
     };
     let detail = status_detail(job);
-    let height = match (job.status, detail) {
+    let height = match (job.status, detail.as_deref()) {
         (JobStatus::Running, _) => 24.0,
         (_, Some(_)) => 34.0,
         _ => 16.0,
@@ -230,9 +245,12 @@ fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 0.0;
         if job.status == JobStatus::Running {
-            ui.add(egui::ProgressBar::new(job.progress.clamp(0.0, 1.0)).desired_width(size.x - 8.0).desired_height(5.0).fill(PURPLE));
-            let stage = if job.stage.is_empty() { word } else { job.stage.as_str() };
-            ui.add(egui::Label::new(RichText::new(format!("{stage}  ·  {:.0}%", job.progress * 100.0)).size(11.5).color(MUTED)).truncate());
+            ui.add(egui::ProgressBar::new(job.progress.clamp(0.0, 1.0)).desired_width(size.x - 8.0).desired_height(5.0).fill(accent()));
+            let text = format!("{:.0}%  ·  {}", job.progress * 100.0, short::stage(&job.stage));
+            let shown = ui.add(egui::Label::new(RichText::new(text).size(11.5).color(MUTED)).truncate());
+            if !job.stage.is_empty() {
+                shown.on_hover_text(without_percentage(&job.stage));
+            }
             return;
         }
         ui.horizontal(|ui| {
@@ -241,14 +259,35 @@ fn status_cell(ui: &mut Ui, job: &TranscriptionJobRecord) {
             if job.status == JobStatus::Completed {
                 crate::paint::paint_check(ui.painter(), rect.center(), 11.0, color);
             } else {
-                ui.painter().circle_filled(rect.center(), 3.5, color);
+                // The middle of the small letters is lower than that of the line.
+                ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 1.5), 3.5, color);
             }
             ui.label(RichText::new(word).font(FontId::new(12.5, FontFamily::Name(SEMIBOLD_FONT.into()))).color(color));
         });
-        if let Some(err) = detail {
-            ui.add(egui::Label::new(RichText::new(err).size(11.5).color(MUTED)).truncate()).on_hover_text(err);
+        if let Some(err) = detail.as_deref() {
+            let width = ui.painter().layout_no_wrap(err.to_owned(), FontId::proportional(11.5), MUTED).size().x;
+            let shown = if width <= ui.available_width() { err } else { short::reason(err) };
+            ui.add(egui::Label::new(RichText::new(shown).size(11.5).color(MUTED)).truncate()).on_hover_text(err);
         }
     });
+}
+
+/// Some stages end in how far they are themselves, `(30%)`. The number before them is about the
+/// whole job, and two would only puzzle.
+fn without_percentage(stage: &str) -> &str {
+    let own = |inside: &str| inside.strip_suffix("%)").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    match stage.rsplit_once('(') {
+        Some((before, inside)) if own(inside) => before.trim_end(),
+        _ => stage,
+    }
+}
+
+#[test]
+fn a_stage_leaves_out_its_own_percentage_only() {
+    assert_eq!(without_percentage("Transcribing chunk 3/9 (30%)"), "Transcribing chunk 3/9");
+    for stage in ["Identifying speakers (3/9)", "Reading 100% wool.wav", "Saving", "(%)"] {
+        assert_eq!(without_percentage(stage), stage);
+    }
 }
 
 /// `1:02:00` or `1:14`: whole seconds are enough to recognize a recording.

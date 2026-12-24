@@ -1,6 +1,6 @@
 [package]
 name = "verbatim"
-version = "0.1.16"
+version = "0.2.0"
 edition = "2021"
 license = "0BSD"
 description = "A Windows desktop app for audio transcription, speaker labeling and subtitle export"
@@ -17,15 +17,15 @@ unicode-segmentation = "1"
 speech-core.workspace = true
 
 # Native GPU-accelerated GUI
-eframe = { workspace = true, default-features = true }
+eframe.workspace = true
 egui.workspace = true
-egui_extras = "0.31"
+egui_extras = "0.38"
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # Playback, live recording and WAV writing
 hound.workspace = true
-cpal = "0.15"
-rodio = { workspace = true, features = ["symphonia-all"] }
+cpal = "0.18"
+rodio.workspace = true
 
 # Persistence & Storage (SQLite WAL)
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -40,9 +40,12 @@ zip.workspace = true
 
 # OS Integration: File Dialogs, Folder Watch, Clipboard, Directories
 rfd.workspace = true
-notify = "7.0"
+notify = "9.0"
 arboard = "3.4"
 directories = "5.0"
+# Opens the fonts of Windows without reading them whole
+memmap2 = "0.9"
+url = "2"
 
 # Concurrency, Utilities & Logging
 crossbeam-channel = "0.5"
@@ -53,8 +56,18 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# The search over all projects: comparing words, and noticing a project that moved
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+ring.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # Recycle Bin for deleted projects, the installer's update-check choice, and the
 # taskbar-sized window icon (raw-window-handle gives eframe's window handle).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The Recycle Bin: windows-sys has no COM. The version cpal already brings.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62"
 raw-window-handle.workspace = true
+
+[build-dependencies]
+verbatim-build = { path = "../../build-support" }

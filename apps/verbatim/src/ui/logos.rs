@@ -65,7 +65,7 @@ impl Provider {
     /// image skips most of its pixels, which breaks up thin lines.
     fn texture(self, ui: &Ui, px: u32) -> Option<TextureHandle> {
         let png = self.mark()?;
-        let id = egui::Id::new(("provider_logo", self, px));
+        let id = egui::Id::unique(("provider_logo", self, px));
         if let Some(tex) = ui.data(|d| d.get_temp::<TextureHandle>(id)) {
             return Some(tex);
         }
@@ -88,7 +88,7 @@ fn scaled_mark(rgba: &image::RgbaImage, px: u32) -> egui::ColorImage {
         let byte = |v: f32| (v.clamp(0.0, a) * 255.0).round() as u8;
         Color32::from_rgba_premultiplied(byte(p[0]), byte(p[1]), byte(p[2]), byte(a))
     });
-    egui::ColorImage { size: [px as usize; 2], pixels: pixels.collect() }
+    egui::ColorImage::new([px as usize; 2], pixels.collect())
 }
 
 /// The provider's logo, `size` points wide. A plain glyph for models without one.
@@ -121,9 +121,9 @@ fn every_offered_model_has_a_real_logo() {
         assert_eq!(img.get_pixel(0, 0)[3], 0, "{p:?} has no background");
         // Scaled down, the mark keeps its share of the space covered.
         let small = scaled_mark(&img, 40);
-        assert_eq!(small.size, [40, 40]);
+        assert_eq!(small.resolution(), [40, 40]);
         let full = img.pixels().map(|px| px[3] as f32).sum::<f32>() / (160.0 * 160.0);
-        let share = small.pixels.iter().map(|c| c.a() as f32).sum::<f32>() / (40.0 * 40.0);
+        let share = small.pixels().iter().map(|c| c.a() as f32).sum::<f32>() / (40.0 * 40.0);
         assert!(full > 20.0 && (full - share).abs() < 4.0, "{p:?}: {full} vs {share}");
     }
 }

@@ -1,20 +1,109 @@
+use crate::focus::Following;
 use super::components;
+use super::later::{arrived, Later};
 use crate::theme::{self, muted, panel_frame, primary_button, secondary_button, semibold, INK, MUTED, YELLOW};
 use crate::wordpacks::{self, PackFile};
+use speech_core::wordpacks::PackWord;
 use egui::{Align, Layout, Margin, RichText, ScrollArea, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub struct WordPacksView {
-    packs: Vec<PackFile>,
+    pub(super) packs: Vec<PackFile>,
     /// Packs are edited in other apps, so the folder is read again while the page is open.
-    read_at: Option<Instant>,
+    pub(super) read_at: Option<Instant>,
     expanded: Option<String>,
+    table: Option<Table>,
+    reading: Option<Later<Vec<PackFile>>>,
+}
+
+const COLUMNS: [&str; 5] = ["Word", "Sounds Like", "Heard As", "Maybe", "Context"];
+const GAP: Vec2 = Vec2::new(24.0, 8.0);
+/// Of a row with one line.
+const HEIGHT: f32 = 34.0;
+/// Longer texts take more than one line.
+const WIDEST: f32 = 210.0;
+
+/// How the open pack's words are laid out: measured once, as a pack can have thousands.
+struct Table {
+    words: Vec<PackWord>,
+    room: f32,
+    columns: [f32; 5],
+    rows: Vec<f32>,
+}
+
+fn cells(w: &PackWord) -> [String; 5] {
+    [w.word.clone(), w.sounds_like.join(", "), w.heard_as.join(", "), w.maybe.join(", "), w.context.clone()]
+}
+
+fn cell_text(column: usize, text: String) -> RichText {
+    if column == 0 { RichText::new(text).color(INK) } else { muted(text) }
+}
+
+impl Table {
+    fn new(ui: &Ui, words: &[PackWord], room: f32) -> Self {
+        let size = |text: RichText, width: f32| {
+            egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::TextStyle::Body).size()
+        };
+        let mut columns: [f32; 5] = std::array::from_fn(|c| size(semibold(COLUMNS[c]), f32::INFINITY).x);
+        // The words after these rarely are longer, and if they are, they wrap.
+        for w in words.iter().take(300) {
+            for (c, text) in cells(w).into_iter().enumerate() {
+                columns[c] = columns[c].max(size(cell_text(c, text), WIDEST).x);
+            }
+        }
+        // Without room for all, the widest give way.
+        let share = (room - 4.0 * GAP.x).max(5.0 * 40.0);
+        let mut most = WIDEST;
+        while columns.iter().map(|c| c.min(most)).sum::<f32>() > share && most > 40.0 {
+            most -= 1.0;
+        }
+        let columns = columns.map(|c| c.min(most));
+        let rows = words.iter().map(|w| {
+            cells(w).into_iter().enumerate().fold(HEIGHT, |height, (c, text)| {
+                // No letter is wider than this, so there is nothing to measure.
+                if text.chars().all(|c| c.is_ascii() && c != '\n') && text.len() as f32 * 13.0 < columns[c] {
+                    return height;
+                }
+                height.max(size(cell_text(c, text), columns[c]).y)
+            })
+        }).collect();
+        Self { words: words.to_vec(), room, columns, rows }
+    }
+
+    /// One row, each text in the middle of its height.
+    fn row(&self, ui: &mut Ui, height: f32, texts: [RichText; 5]) {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(self.columns.iter().sum::<f32>() + 4.0 * GAP.x, height), egui::Sense::hover());
+        let mut left = row.left();
+        for (text, width) in texts.into_iter().zip(self.columns) {
+            let cell = egui::Rect::from_min_size(egui::pos2(left, row.top()), Vec2::new(width, height));
+            // A little wider, so a text that just fits isn't broken by rounding.
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(cell.with_max_x(cell.right() + 1.0)).layout(Layout::left_to_right(Align::Center)));
+            cell.add(egui::Label::new(text).wrap());
+            left += width + GAP.x;
+        }
+    }
+
+    fn show(&self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = GAP.y;
+        self.row(ui, HEIGHT, COLUMNS.map(|title| semibold(title).color(MUTED)));
+        components::rows_in_sight(ui, self.words.len(), |i| self.rows[i] + GAP.y, None, |ui, i| {
+            let mut column = 0;
+            self.row(ui, self.rows[i], cells(&self.words[i]).map(|text| {
+                column += 1;
+                cell_text(column - 1, text)
+            }));
+        });
+    }
 }
 
 #[derive(Default)]
 pub struct Outcome {
     pub changed: bool,
     pub message: Option<String>,
+    /// Files to add.
+    pub import: Option<Vec<std::path::PathBuf>>,
+    /// A pack the user wants gone.
+    pub delete: Option<PackFile>,
 }
 
 impl WordPacksView {
@@ -22,25 +111,36 @@ impl WordPacksView {
     pub fn new(open_last: bool) -> Self {
         let packs = wordpacks::list();
         let expanded = packs.iter().rev().find(|p| open_last && p.pack.is_ok()).map(|p| p.id.clone());
-        Self { packs, read_at: Some(Instant::now()), expanded }
+        Self { packs, read_at: Some(Instant::now()), expanded, table: None, reading: None }
+    }
+
+    pub fn read_again(&mut self) {
+        self.read_at = None;
+        self.reading = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, active: &mut Vec<String>) -> Outcome {
         let mut out = Outcome::default();
-        if self.read_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
-            self.packs = wordpacks::list();
+        if self.reading.is_none() && self.read_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.reading = Some(if self.read_at.is_none() { Later::start(wordpacks::list) } else { Later::look(wordpacks::list) });
             self.read_at = Some(Instant::now());
+        }
+        if let Some(Ok(packs)) = arrived(&mut self.reading, ui.ctx()) {
+            self.packs = packs;
         }
         components::page_header(
             ui,
             "Word Packs",
-            Some("Names and terms Verbatim should spell correctly. Checked packs are used for new transcriptions; you can change them for each one."),
+            Some(&format!("Names and terms {} should spell correctly. Checked packs are used for new transcriptions; you can change them for each one.", crate::spec::app_name())),
             |ui| {
                 if ui.add(primary_button("Import Pack")).clicked() {
-                    self.import(active, &mut out);
+                    out.import = crate::file_dialog()
+                        .set_title("Import Word Packs")
+                        .add_filter("Word Pack", &["json"])
+                        .pick_files();
                 }
                 if ui.add(secondary_button("Open Folder")).clicked() {
-                    if let Err(e) = std::process::Command::new("explorer.exe").arg(wordpacks::packs_dir()).spawn() {
+                    if let Err(e) = crate::open_folder(&wordpacks::packs_dir()) {
                         out.message = Some(format!("Could not open the folder: {e}"));
                     }
                 }
@@ -59,16 +159,15 @@ impl WordPacksView {
             );
             return out;
         }
-        let mut removed = None;
-        ScrollArea::vertical().id_salt("word_packs_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("word_packs_scroll").auto_shrink([false, false]).show_following(ui, |ui| {
             for file in &self.packs {
-                panel_frame().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                panel_frame().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| components::own(ui, ("pack", &file.id), |ui| {
                     ui.set_width(ui.available_width());
                     let open = self.expanded.as_ref() == Some(&file.id);
                     ui.horizontal(|ui| {
                         let mut on = active.contains(&file.id);
                         let usable = file.pack.is_ok() || on;
-                        let toggled = ui.add_enabled_ui(usable, |ui| theme::styled_checkbox(ui, &mut on, "").changed()).inner;
+                        let toggled = ui.add_enabled_ui(usable, |ui| theme::styled_checkbox(ui, &mut on, "").accessible_name(file.name()).changed()).inner;
                         if toggled {
                             set_active(active, &file.id, on);
                             out.changed = true;
@@ -80,18 +179,18 @@ impl WordPacksView {
                             if ui.add_enabled(file.pack.is_ok(), button).clicked() {
                                 self.expanded = (!open).then(|| file.id.clone());
                             }
-                            if components::icon_button(ui, 30.0, true, crate::paint::paint_trash)
+                            if components::icon_button(ui, 30.0, true, &format!("Delete {}", file.name()), crate::paint::paint_trash)
                                 .on_hover_text("Move to the Recycle Bin")
                                 .clicked()
                             {
-                                removed = Some(file.clone());
+                                out.delete = Some(file.clone());
                             }
                             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.add(egui::Label::new(semibold(file.name()).color(INK)).truncate());
                                 let detail = match &file.pack {
                                     Ok(p) => {
-                                        let count = format!("{} {}", p.words.len(), if p.words.len() == 1 { "word" } else { "words" });
+                                        let count = components::count(p.words.len(), "word");
                                         muted(if p.description.is_empty() { count } else { format!("{count}  ·  {}", p.description) })
                                     }
                                     Err(e) => muted(e).color(YELLOW),
@@ -102,67 +201,23 @@ impl WordPacksView {
                     });
                     if let (true, Ok(pack)) = (open, &file.pack) {
                         ui.add_space(10.0);
-                        egui::Grid::new(("word_pack", &file.id)).num_columns(5).spacing([24.0, 8.0]).show(ui, |ui| {
-                            ui.spacing_mut().interact_size.y = 18.0;
-                            for title in ["Word", "Sounds Like", "Heard As", "Maybe", "Context"] {
-                                ui.label(semibold(title).color(MUTED));
-                            }
-                            ui.end_row();
-                            for w in &pack.words {
-                                ui.label(RichText::new(&w.word).color(INK));
-                                for text in [w.sounds_like.join(", "), w.heard_as.join(", "), w.maybe.join(", "), w.context.clone()] {
-                                    ui.scope(|ui| {
-                                        ui.set_max_width(210.0);
-                                        ui.add(egui::Label::new(muted(text)).wrap());
-                                    });
-                                }
-                                ui.end_row();
-                            }
-                        });
+                        let room = ui.available_width();
+                        let table = match self.table.take() {
+                            Some(t) if t.room == room && t.words == pack.words => t,
+                            _ => Table::new(ui, &pack.words, room),
+                        };
+                        ui.scope(|ui| table.show(ui));
+                        self.table = Some(table);
                     }
-                });
+                }));
                 ui.add_space(8.0);
             }
         });
-        if let Some(file) = removed {
-            match crate::project::move_to_recycle_bin(&file.path) {
-                Ok(()) => {
-                    set_active(active, &file.id, false);
-                    out.changed = true;
-                    out.message = Some(format!("Moved '{}' to the Recycle Bin.", file.name()));
-                }
-                Err(e) => out.message = Some(format!("{e:#}")),
-            }
-            self.read_at = None;
-        }
         out
-    }
-
-    fn import(&mut self, active: &mut Vec<String>, out: &mut Outcome) {
-        let Some(files) = rfd::FileDialog::new()
-            .set_title("Import Word Packs")
-            .add_filter("Word Pack", &["json"])
-            .pick_files()
-        else {
-            return;
-        };
-        let mut notes = Vec::new();
-        for src in files {
-            match wordpacks::import(&src) {
-                Ok((id, name)) => {
-                    set_active(active, &id, true);
-                    out.changed = true;
-                    notes.push(format!("Imported '{name}'."));
-                }
-                Err(e) => notes.push(format!("{}: {e:#}", src.file_name().unwrap_or_default().to_string_lossy())),
-            }
-        }
-        out.message = Some(notes.join(" "));
-        self.read_at = None;
     }
 }
 
-fn set_active(active: &mut Vec<String>, id: &str, on: bool) {
+pub(super) fn set_active(active: &mut Vec<String>, id: &str, on: bool) {
     active.retain(|a| a != id);
     if on {
         active.push(id.to_string());
@@ -177,10 +232,13 @@ pub fn picker(ui: &mut Ui, packs: &[PackFile], chosen: &mut Vec<String>) {
     }
     ui.vertical(|ui| {
         ui.set_max_width(340.0);
-        ui.spacing_mut().interact_size.y = 20.0;
+        // A single one is level with its label.
+        if packs.iter().filter(|p| p.pack.is_ok()).count() > 1 {
+            ui.spacing_mut().interact_size.y = 20.0;
+        }
         for file in packs.iter().filter(|p| p.pack.is_ok()) {
             let mut on = chosen.contains(&file.id);
-            if theme::styled_checkbox(ui, &mut on, file.name()).changed() {
+            if components::own(ui, ("choose pack", &file.id), |ui| theme::styled_checkbox(ui, &mut on, file.name()).changed()) {
                 set_active(chosen, &file.id, on);
             }
         }

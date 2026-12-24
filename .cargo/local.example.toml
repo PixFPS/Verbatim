@@ -1,0 +1,5 @@
+# Builds with the speech-core folder beside this repository instead of the pinned commit, also
+# when it has gained a library. ./pin.ps1 -Local turns this on and ./pin.ps1 -Pinned off again.
+# While it is on, Cargo.lock points at the folder. Don't commit it like that.
+[patch."https://github.com/PixFPS/speech-core"]
+speech-core = { path = "../speech-core" }

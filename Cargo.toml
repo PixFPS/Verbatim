@@ -1,31 +1,30 @@
 [workspace]
 resolver = "2"
-members = ["crates/speech-core", "apps/verbatim"]
+members = ["build-support", "apps/verbatim"]
 
-# One version of each shared library for every crate and app.
+# speech-core is pinned to one commit. Move it with ./pin.ps1.
 [workspace.dependencies]
-speech-core = { path = "crates/speech-core", default-features = false }
+speech-core = { git = "https://github.com/PixFPS/speech-core", rev = "94327e3b04d04cbbab585546801643e786fc8e96", default-features = false }
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
-ndarray = "0.17"
-rustfft = "6.2"
-symphonia = { version = "0.5", features = ["all"] }
 hound = "3.5"
-rodio = { version = "0.20", default-features = false }
-whisper-rs = "0.16"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "tracing"] }
+# Without a default TLS provider: build clients with `speech_core::http::client_builder()`.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "rustls-no-provider", "socks"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 ring = "0.17"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-eframe = { version = "0.31" }
-egui = "0.31"
-rfd = "0.15"
-windows-sys = "0.59"
+# No default features: they would switch the renderer from glow to wgpu and draw missing
+# characters with fonts installed on the PC.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
+# experimental: the style hook Verbatim's theme uses to keep its buttons and text boxes as designed.
+egui = { version = "0.38", features = ["experimental", "monochrome_emoji_fonts"] }
+rfd = "0.18"
+windows-sys = "0.101"
 raw-window-handle = "0.6"
 
 [profile.release]

@@ -1,15 +1,56 @@
 //! Import from URL: downloads media off the UI thread into a temp folder.
 
+use crate::audio::media_check::{refuse_playlist, FFMPEG_INPUT_LIMITS};
 use anyhow::{bail, Context, Result};
+use reqwest::Url;
+use speech_core::http::{self, Reply};
 use std::fs::{self, File};
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use speech_core::program::{self, Program};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use std::sync::Arc;
+use std::time::Duration;
 
 pub type ImportResult = std::result::Result<Download, String>;
+
+/// Left free on the disk, whatever a link sends.
+const RESERVE: u64 = 1 << 30;
+
+/// One import, shared with the interface.
+#[derive(Default)]
+pub struct Import {
+    pub cancel: AtomicBool,
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Import {
+    /// `120 of 300 MB`, once something has arrived.
+    pub fn progress(&self) -> Option<String> {
+        let mb = |bytes: &AtomicU64| bytes.load(Ordering::Relaxed).div_ceil(1 << 20);
+        match (mb(&self.done), mb(&self.total)) {
+            (0, _) => None,
+            (done, 0) => Some(format!("{done} MB")),
+            (done, total) => Some(format!("{done} of {total} MB")),
+        }
+    }
+
+    /// Part of the way there, for drawing.
+    #[cfg(test)]
+    pub fn example() -> Self {
+        Self { done: AtomicU64::new(120 << 20), total: AtomicU64::new(300 << 20), ..Default::default() }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            bail!("The import was canceled");
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 pub struct Download {
@@ -25,6 +66,23 @@ impl Download {
     }
 }
 
+pub fn is_download(path: &Path) -> bool {
+    path.starts_with(crate::spec::spec().url_import_dir())
+}
+
+/// Deletes what a crash or a canceled dialog left behind. `needed` are the files that jobs can
+/// still be tried again with.
+pub fn remove_leftovers(dir: &Path, needed: &[&Path]) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let folder = entry.path();
+        // Only the folders `tempfile` made.
+        let ours = entry.file_name().to_string_lossy().starts_with(".tmp") && entry.file_type().is_ok_and(|t| t.is_dir());
+        if ours && !needed.iter().any(|file| file.starts_with(&folder)) {
+            let _ = fs::remove_dir_all(folder);
+        }
+    }
+}
+
 pub fn finish_download(path: &Path) {
     // Only the file we downloaded belongs to us. Leave any other files alone.
     if fs::remove_file(path).is_ok() {
@@ -36,23 +94,20 @@ pub fn finish_download(path: &Path) {
 
 /// Joins the first audio track of each file into one multi-track file, without re-encoding.
 pub fn combine_files(ffmpeg: &Path, files: &[PathBuf]) -> Result<Download> {
-    let dest = std::env::temp_dir().join("verbatim_url_imports");
+    let dest = crate::spec::spec().url_import_dir();
     fs::create_dir_all(&dest)?;
     let folder = tempfile::tempdir_in(dest)?;
     let path = folder.path().join("combined.mkv");
-    let mut cmd = Command::new(ffmpeg);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x08000000);
-    }
+    let mut cmd = program::command(ffmpeg, program::FFMPEG_ADVICE)?;
     cmd.args(["-nostdin", "-v", "error", "-y"]);
     for file in files {
-        cmd.arg("-i").arg(file);
+        refuse_playlist(file)?;
+        cmd.args(FFMPEG_INPUT_LIMITS).arg("-i").arg(file);
     }
     for index in 0..files.len() {
         cmd.args(["-map", &format!("{index}:a:0")]);
     }
-    let output = cmd.args(["-c:a", "copy"]).arg(&path).output().context("FFmpeg could not start")?;
+    let output = program::output(cmd.args(["-c:a", "copy"]).arg(&path))?;
     if !output.status.success() {
         let errors = String::from_utf8_lossy(&output.stderr);
         bail!("{}", errors.lines().last().unwrap_or("FFmpeg stopped unexpectedly."));
@@ -60,15 +115,37 @@ pub fn combine_files(ffmpeg: &Path, files: &[PathBuf]) -> Result<Download> {
     Ok(Download { path, folder })
 }
 
-pub fn spawn(url: String, ffmpeg_override: String, ctx: egui::Context) -> Receiver<ImportResult> {
+pub fn spawn(url: String, ffmpeg_override: String, import: Arc<Import>, ctx: egui::Context) -> Receiver<ImportResult> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let dest = std::env::temp_dir().join("verbatim_url_imports");
-        let result = fetch(&url, &dest, &ffmpeg_override).map_err(|e| format!("{e:#}"));
+        let dest = crate::spec::spec().url_import_dir();
+        let room = free_space(&dest).saturating_sub(RESERVE);
+        let result = fetch_with(&url, &dest, &ffmpeg_override, &import, room)
+            .and_then(|download| refuse_playlist(&download.path).map(|()| download))
+            .map_err(|e| speech_core::errors::explain(&e));
         let _ = tx.send(result);
         ctx.request_repaint();
     });
     rx
+}
+
+/// The space this user has left on the disk that holds `folder`.
+fn free_space(folder: &Path) -> u64 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let _ = fs::create_dir_all(folder);
+        let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0;
+        // Safety: `path` ends with a zero, and both outlive the call.
+        let found = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if found != 0 {
+            return free;
+        }
+    }
+    u64::MAX
 }
 
 fn is_video_site(host: &str) -> bool {
@@ -79,35 +156,35 @@ fn is_video_site(host: &str) -> bool {
 }
 
 /// Each import gets its own folder, so the file can keep a readable name:
-/// the new project's title comes from it.
-fn fetch(url: &str, dest: &Path, ffmpeg_override: &str) -> Result<Download> {
-    let parsed = reqwest::Url::parse(url.trim()).context("Enter a valid http:// or https:// URL")?;
+/// the new project's title comes from it. `room` is how many bytes it may take.
+fn fetch_with(url: &str, dest: &Path, ffmpeg_override: &str, import: &Import, room: u64) -> Result<Download> {
+    let parsed = Url::parse(url.trim()).context("Enter a valid http:// or https:// URL")?;
     if !matches!(parsed.scheme(), "http" | "https") {
         bail!("Enter a valid http:// or https:// URL.");
     }
     fs::create_dir_all(dest)?;
     let folder = tempfile::tempdir_in(dest)?;
     let path = if parsed.host_str().is_some_and(is_video_site) {
-        fetch_with_ytdlp(parsed.as_str(), folder.path(), ffmpeg_override)?
+        fetch_with_ytdlp(parsed.as_str(), folder.path(), ffmpeg_override, import)?
     } else {
-        fetch_http(&parsed, folder.path())?
+        fetch_http(&parsed, folder.path(), import, room)?
     };
     Ok(Download { path, folder })
 }
 
-fn fetch_http(parsed: &reqwest::Url, folder: &Path) -> Result<PathBuf> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("Verbatim/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(30))
-        // Limits each read, not the whole download: only a stall ends it.
-        .timeout(std::time::Duration::from_secs(60))
-        .build()?;
-    let mut resp = client.get(parsed.clone()).send().context("The download failed")?;
-    if !resp.status().is_success() {
-        bail!("The link returned HTTP {}", resp.status());
-    }
-    let content_type = resp
-        .headers()
+/// Tests use a disk with 64 MB left.
+#[cfg(test)]
+pub(crate) fn fetch(url: &str, dest: &Path, ffmpeg_override: &str) -> Result<Download> {
+    fetch_with(url, dest, ffmpeg_override, &Import::default(), 64 << 20)
+}
+
+fn fetch_http(link: &Url, folder: &Path, import: &Import, room: u64) -> Result<PathBuf> {
+    let too_big = || {
+        anyhow::anyhow!("The download needs more space than the disk has left. {:.1} GB are free for it", room as f64 / (1u64 << 30) as f64)
+    };
+    let (mut reply, url) = open_link(link, import)?;
+    let content_type = reply
+        .headers
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
@@ -115,23 +192,132 @@ fn fetch_http(parsed: &reqwest::Url, folder: &Path) -> Result<PathBuf> {
     if content_type.starts_with("text/") || content_type.contains("json") || content_type.contains("xml") {
         bail!("That link opens a web page, not an audio or video file. Use a direct file link.");
     }
-    let ext = extension_for(parsed, &content_type);
-    let target = folder.join(format!("{}.{ext}", title_from_url(parsed)));
+    if reply.length.is_some_and(|len| len > room) {
+        return Err(too_big());
+    }
+    import.total.store(reply.length.unwrap_or(0), Ordering::Relaxed);
+    // The typed link says more than the storage address it may lead to.
+    let ext = path_extension(link).unwrap_or_else(|| extension_for(&url, &content_type));
+    let target = folder.join(format!("{}.{ext}", title_from_url(link)));
     let part = folder.join("download.part");
-    // Read before the body: afterwards reqwest reports what's left, which is 0.
-    let expected_len = resp.content_length();
-    let n = File::create(&part)
-        .and_then(|mut out| {
-            let n = std::io::copy(&mut resp, &mut out)?;
-            out.sync_all()?;
-            Ok(n)
-        })
-        .context("Could not save the download")?;
-    if n == 0 || expected_len.is_some_and(|len| len != n) {
+    let mut out = File::create(&part).context("Could not save the download")?;
+    let mut done = 0;
+    while let Some(data) = reply.next(&import.cancel)? {
+        done += data.len() as u64;
+        if done > room {
+            return Err(too_big());
+        }
+        out.write_all(&data).context("Could not save the download")?;
+        import.done.store(done, Ordering::Relaxed);
+    }
+    out.sync_all().context("Could not save the download")?;
+    drop(out);
+    if done == 0 || reply.length.is_some_and(|len| len != done) {
         bail!("Could not save the download: the download was incomplete");
     }
     fs::rename(&part, &target).context("Could not save the download")?;
     Ok(target)
+}
+
+/// Follows the link to its file. Only the address someone typed may lie on this PC or in the
+/// local network. A redirect to one could make this app use a service there.
+fn open_link(link: &Url, import: &Import) -> Result<(Reply, Url)> {
+    let mut url = link.clone();
+    // A typed private address may also send on within the same server.
+    let typed_private = addresses(link).is_some_and(|found| !found.iter().all(|a| is_public(a.ip())));
+    for _ in 0..=10 {
+        import.check()?;
+        let mut client = http::client_builder()
+            .user_agent(crate::spec::spec().user_agent())
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(30))
+            // Limits each read, not the whole download: only a stall ends it.
+            .timeout(Duration::from_secs(60));
+        if !(typed_private && same_server(link, &url)) {
+            let found = addresses(&url).unwrap_or_default();
+            // Behind a proxy, which looks names up itself, there may be none. Then only the site
+            // someone typed is opened: another name could belong to the local network.
+            if found.is_empty() && !same_server(link, &url) && !same_but_www(link, &url) {
+                bail!("The link leads to {}, which this PC can't look up, so it was not opened. Open the link in a browser and paste the final address.", url.host_str().unwrap_or_default());
+            }
+            if !found.iter().all(|a| is_public(a.ip())) {
+                bail!("The link leads to an address on this PC or in the local network, so it was not opened.");
+            }
+            // Connects to the addresses just checked, whatever the name says a moment later.
+            if let Some(url::Host::Domain(name)) = url.host() {
+                client = client.resolve_to_addrs(name, &found);
+            }
+        }
+        let reply = http::send(client.build()?.get(url.clone()), &import.cancel)?;
+        let next = reply.headers.get(reqwest::header::LOCATION).filter(|_| matches!(reply.status.as_u16(), 301 | 302 | 303 | 307 | 308));
+        let Some(next) = next else { return Ok((reply.ok()?, url)) };
+        url = next.to_str().ok().and_then(|next| url.join(next).ok()).context("The link leads to an address that can't be read")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("The link leads to something other than a web address.");
+        }
+    }
+    bail!("The link was forwarded too many times.")
+}
+
+/// The same host and port, or its move from http to https.
+fn same_server(a: &Url, b: &Url) -> bool {
+    let ports = (a.port_or_known_default(), b.port_or_known_default());
+    a.host() == b.host() && (ports.0 == ports.1 || ports == (Some(80), Some(443)))
+}
+
+/// The same name with or without "www." in front, on the usual port or the typed one, and not
+/// from https back to http.
+fn same_but_www(typed: &Url, next: &Url) -> bool {
+    let (Some(a), Some(b)) = (typed.domain(), next.domain()) else { return false };
+    let secure = typed.scheme() == next.scheme() || next.scheme() == "https";
+    let port = next.port().is_none() || next.port_or_known_default() == typed.port_or_known_default();
+    secure && port && (a.strip_prefix("www.") == Some(b) || b.strip_prefix("www.") == Some(a))
+}
+
+/// Every address the URL's host stands for. `None` when it can't be looked up.
+fn addresses(url: &Url) -> Option<Vec<SocketAddr>> {
+    let port = url.port_or_known_default()?;
+    match url.host()? {
+        url::Host::Ipv4(ip) => Some(vec![(ip, port).into()]),
+        url::Host::Ipv6(ip) => Some(vec![(ip, port).into()]),
+        url::Host::Domain(name) => Some((name, port).to_socket_addrs().ok()?.collect()),
+    }
+}
+
+/// Whether an address belongs to the internet, not to this PC, a home or company network, or
+/// a range with a special use.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_v4(ip),
+        IpAddr::V6(ip) => is_public_v6(ip),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_documentation()
+        || a == 0
+        || a >= 224 // Multicast, reserved and broadcast
+        || (a, b) == (100, 64 | (b & 63)) // Shared by a provider's customers, also used by VPNs
+        || (a, b, c) == (192, 0, 0)
+        || (a, b & 254) == (198, 18))
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let v4 = |high: u16, low: u16| is_public_v4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)));
+    match s {
+        // An IPv4 address written as IPv6: mapped, compatible, translated and 6to4.
+        [0, 0, 0, 0, 0, 0xFFFF | 0, high, low] | [0, 0, 0, 0, 0xFFFF, 0, high, low] | [0x64, 0xFF9B, 0, 0, 0, 0, high, low] => v4(high, low),
+        [0x2002, high, low, ..] => v4(high, low),
+        // Teredo and other special ranges, and documentation.
+        [0x2001, second, ..] if second < 0x200 || second == 0xDB8 => false,
+        // Everything handed out to the internet so far starts with 2 or 3.
+        [first, ..] => first & 0xE000 == 0x2000,
+    }
 }
 
 /// The link's file name without its extension, made safe for Windows, else "Download".
@@ -196,55 +382,69 @@ fn safe_file_title(raw: &str) -> Option<String> {
     Some(if reserved { format!("{}_{}", &title[..base.len()], &title[base.len()..]) } else { title })
 }
 
-/// A safe extension from the URL path, then the content type, else `mp3`.
-fn extension_for(url: &reqwest::Url, content_type: &str) -> String {
-    let from_path = url
-        .path_segments()
-        .and_then(|mut s| s.next_back())
-        .and_then(|name| name.rsplit_once('.'))
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .filter(|ext| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
-    from_path
-        .or_else(|| {
-            let mime = content_type.split(';').next().unwrap_or("").trim();
-            Some(match mime {
-                "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
-                "audio/mp4" | "audio/x-m4a" => "m4a",
-                "video/mp4" => "mp4",
-                "audio/ogg" | "application/ogg" => "ogg",
-                "audio/opus" => "opus",
-                "audio/flac" | "audio/x-flac" => "flac",
-                "audio/webm" | "video/webm" => "webm",
-                "video/x-matroska" => "mkv",
-                "audio/aac" => "aac",
-                _ => return None,
-            }.to_string())
-        })
-        .unwrap_or_else(|| "mp3".to_string())
+/// What else holds audio or video, besides the types people pick in the app.
+pub(crate) const MORE_MEDIA: &[&str] = &[
+    "m4v", "m4b", "mka", "mpg", "mpeg", "ts", "m2ts", "mts", "flv", "3gp", "3g2", "oga", "ogv", "ac3", "eac3", "dts", "aif", "aiff",
+    "caf", "amr", "au", "ape", "wv", "tta", "vob", "mxf",
+];
+
+/// The extension in the URL, when it names a media type.
+fn path_extension(url: &Url) -> Option<String> {
+    let name = url.path_segments()?.next_back()?;
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    crate::worker::MEDIA_EXTENSIONS.iter().chain(MORE_MEDIA).any(|known| ext == *known).then_some(ext)
 }
 
-fn fetch_with_ytdlp(url: &str, folder: &Path, ffmpeg_override: &str) -> Result<PathBuf> {
-    let mut cmd = Command::new("yt-dlp");
-    cmd.args(["--no-playlist", "--no-progress", "--windows-filenames", "-x", "--audio-format", "wav", "-o"])
+/// The extension in the URL, then the content type, else `mp3`.
+fn extension_for(url: &Url, content_type: &str) -> String {
+    let from_type = || match content_type.split(';').next().unwrap_or("").trim() {
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => "wav",
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "m4a",
+        "video/mp4" | "video/x-m4v" => "mp4",
+        "audio/ogg" | "application/ogg" | "video/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/webm" | "video/webm" => "webm",
+        "video/x-matroska" | "audio/x-matroska" | "video/matroska" | "audio/matroska" => "mkv",
+        "audio/aac" | "audio/aacp" => "aac",
+        "video/quicktime" => "mov",
+        "video/x-msvideo" | "video/avi" => "avi",
+        "video/x-ms-wmv" => "wmv",
+        "audio/x-ms-wma" => "wma",
+        "video/mp2t" => "ts",
+        "video/mpeg" => "mpg",
+        "video/x-flv" => "flv",
+        "video/3gpp" | "audio/3gpp" => "3gp",
+        "audio/aiff" | "audio/x-aiff" => "aiff",
+        _ => "mp3",
+    };
+    path_extension(url).unwrap_or_else(|| from_type().to_string())
+}
+
+fn fetch_with_ytdlp(url: &str, folder: &Path, ffmpeg_override: &str, import: &Import) -> Result<PathBuf> {
+    let Some(ytdlp) = crate::audio::find_on_path("yt-dlp.exe") else {
+        bail!("YouTube and Twitch links need yt-dlp. Install it and make sure it's on PATH, or paste a direct file link.");
+    };
+    let mut cmd = program::command(&ytdlp, "Install yt-dlp again.")?;
+    cmd.args(["--no-playlist", "--no-progress", "--windows-filenames", "--socket-timeout", "60", "-x", "--audio-format", "wav", "-o"])
         .arg(folder.join("%(title).80s.%(ext)s"));
     if let Some(ffmpeg) = crate::audio::find_ffmpeg(ffmpeg_override) {
+        // yt-dlp starts both.
+        program::check(&ffmpeg, program::FFMPEG_ADVICE)?;
+        let ffprobe = ffmpeg.with_file_name("ffprobe.exe");
+        if ffprobe.is_file() {
+            program::check(&ffprobe, program::FFMPEG_ADVICE)?;
+        }
         cmd.arg("--ffmpeg-location").arg(ffmpeg);
     }
-    cmd.arg("--").arg(url);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let out = match cmd.output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "YouTube and Twitch links need yt-dlp. Install it and make sure it's on PATH, or paste a direct file link."
-        ),
-        Err(e) => return Err(e).context("Could not run yt-dlp"),
-    };
+    // It waits up to a minute for a server, and then a little longer each time it tries again.
+    cmd.arg("--").arg(url).current_dir(folder).may_rest(Duration::from_secs(180));
+    let (done, stderr) = run_until_canceled(cmd, import, || free_space(folder) < RESERVE).context("Could not run yt-dlp")?;
     let wav = fs::read_dir(folder)?
         .flatten()
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")));
-    if let (true, Some(wav)) = (out.status.success(), wav) {
+    if let (true, Some(wav)) = (done, wav) {
         // yt-dlp's title can still be a device name or end in a dot; rename if needed.
         let stem = wav.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let safe = safe_file_title(stem).unwrap_or_else(|| "Download".into());
@@ -255,7 +455,6 @@ fn fetch_with_ytdlp(url: &str, folder: &Path, ffmpeg_override: &str) -> Result<P
         }
         return Ok(wav);
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
     let reason = stderr
         .lines()
         .rev()
@@ -264,6 +463,21 @@ fn fetch_with_ytdlp(url: &str, folder: &Path, ffmpeg_override: &str) -> Result<P
         .trim();
     bail!("{reason}")
 }
+
+/// Runs a program that saves a download, and stops it with everything it started on Cancel or
+/// when the disk is nearly full. Returns whether it succeeded, and its error output.
+fn run_until_canceled(mut cmd: Program, import: &Import, full: impl Fn() -> bool) -> Result<(bool, String)> {
+    let output = program::output_while(&mut cmd, || {
+        import.check()?;
+        anyhow::ensure!(!full(), "The disk is almost full, so the download was stopped");
+        Ok(())
+    })?;
+    Ok((output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned()))
+}
+
+#[cfg(test)]
+#[path = "url_import_tests.rs"]
+pub(crate) mod url_import_tests;
 
 #[test]
 fn video_sites_and_extensions_are_recognized_safely() {

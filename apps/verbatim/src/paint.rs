@@ -1,21 +1,22 @@
 use crate::project::Project;
 use crate::theme::{
-    speaker_color, BORDER, CONTROL, INK_3, KBD_BG, KBD_BORDER, MUTED, PURPLE, SURFACE_SUNKEN,
+    accent, palette,
+    speaker_color, BORDER, CONTROL, INK_3, KBD_BG, KBD_BORDER, MUTED, SURFACE_SUNKEN,
 };
 use egui::{
-    pos2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
+    pos2, Color32, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
     Vec2,
 };
 
-/// Geometric Verbatim brand mark: 26x26 rounded purple emblem with 4 crisp audio-wave bars.
+/// Geometric brand mark in the app's colors: 26x26 rounded emblem with 4 crisp audio-wave bars.
 pub fn brand_mark(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
     let p = ui.painter();
     p.rect(
         rect,
         7.0,
-        Color32::from_rgb(0x28, 0x1e, 0x42),
-        Stroke::new(1.0_f32, Color32::from_rgb(0x5d, 0x40, 0xa8)),
+        palette().emblem_bg,
+        Stroke::new(1.0_f32, palette().emblem_border),
         egui::StrokeKind::Inside,
     );
     let heights = [7.0_f32, 14.0, 10.0, 6.0];
@@ -27,7 +28,7 @@ pub fn brand_mark(ui: &mut Ui) {
     for (i, &h) in heights.iter().enumerate() {
         let x = start_x + i as f32 * (bar_w + gap);
         let r = Rect::from_min_max(pos2(x, cy - h * 0.5), pos2(x + bar_w, cy + h * 0.5));
-        let col = if i == 1 { Color32::WHITE } else { PURPLE };
+        let col = if i == 1 { Color32::WHITE } else { accent() };
         p.rect_filled(r, 1.2, col);
     }
 }
@@ -224,6 +225,24 @@ pub fn paint_nav_words(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.line_segment([pos2(c.x - r, c.y + r * 0.8), pos2(c.x + r * 0.5, c.y + r * 0.8)], st);
 }
 
+/// Two sliders: the default icon of an extension page.
+pub fn paint_nav_voice(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let (r, st) = (s * 0.44, Stroke::new(1.5_f32, col));
+    p.circle_stroke(c - Vec2::new(0.0, r * 0.45), r * 0.45, st);
+    let body = [(-0.9, 0.9), (-0.6, 0.35), (0.6, 0.35), (0.9, 0.9)].map(|(x, y)| c + r * Vec2::new(x, y));
+    p.add(egui::Shape::line(body.to_vec(), st));
+}
+
+pub fn paint_nav_tool(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let r = s * 0.44;
+    let st = Stroke::new(1.5_f32, col);
+    for (y, x) in [(-0.45, 0.35), (0.45, -0.35)] {
+        let (y, knob) = (c.y + r * y, c.x + r * x);
+        p.line_segment([pos2(c.x - r, y), pos2(c.x + r, y)], st);
+        p.circle_filled(pos2(knob, y), r * 0.34, col);
+    }
+}
+
 pub fn paint_nav_settings(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let r = s * 0.42;
     let st = Stroke::new(1.5_f32, col);
@@ -285,6 +304,7 @@ pub fn paint_review_badge(p: &Painter, center: Pos2, size: f32, color: Color32) 
 /// Crisp vector icon button (28x28 or custom size) with hover fill.
 pub fn vector_icon_button(
     ui: &mut Ui,
+    name: &str,
     size: Vec2,
     fill: Color32,
     hover_fill: Color32,
@@ -297,6 +317,7 @@ pub fn vector_icon_button(
     ui.painter()
         .rect(rect, 7.0, bg, stroke, egui::StrokeKind::Inside);
     draw_icon(ui.painter(), rect.center(), hovered);
+    crate::focus::button(&resp, name);
     resp
 }
 
@@ -304,15 +325,15 @@ pub fn vector_icon_button(
 pub fn paint_radio(p: &Painter, center: Pos2, selected: bool, hovered: bool) {
     let r = 8.0_f32;
     let (fill, stroke) = if selected {
-        (Color32::from_rgb(0x28, 0x1e, 0x42), Stroke::new(1.5_f32, PURPLE))
+        (palette().emblem_bg, Stroke::new(1.5_f32, accent()))
     } else if hovered {
-        (CONTROL, Stroke::new(1.2_f32, PURPLE))
+        (CONTROL, Stroke::new(1.2_f32, accent()))
     } else {
         (CONTROL, Stroke::new(1.2_f32, Color32::from_rgb(0x4b, 0x4d, 0x5f)))
     };
     p.circle(center, r, fill, stroke);
     if selected {
-        p.circle_filled(center, 3.8, PURPLE);
+        p.circle_filled(center, 3.8, accent());
     }
 }
 
@@ -320,11 +341,7 @@ pub fn paint_radio(p: &Painter, center: Pos2, selected: bool, hovered: bool) {
 pub fn keycap_hint(ui: &mut Ui, key: &str, desc: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let galley = ui.painter().layout_no_wrap(
-            key.to_string(),
-            FontId::monospace(10.5),
-            MUTED,
-        );
+        let galley = crate::theme::mono_galley(ui, key, 10.5, MUTED);
         let w = (galley.size().x + 10.0).max(20.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
         ui.painter().rect(
@@ -347,10 +364,12 @@ pub fn keycap_hint(ui: &mut Ui, key: &str, desc: &str) {
 }
 
 /// Descript / Riverside-style interactive speaker activity timeline (8px pill with playhead).
-/// Returns `Some(timestamp_secs)` if the user clicks on the timeline to jump.
+/// Returns `Some(timestamp_secs)` if the user clicks on the timeline to jump. The list of
+/// lines does the same for the keyboard, so Tab passes this by.
 pub fn speaker_timeline(ui: &mut Ui, project: &Project, active_time: Option<f64>) -> Option<f64> {
     let w = ui.available_width().max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 10.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 10.0), Sense::CLICK);
+    crate::focus::button(&resp, "Jump to a time");
     let p = ui.painter();
     let track = Rect::from_center_size(rect.center(), Vec2::new(w, 8.0));
     p.rect(

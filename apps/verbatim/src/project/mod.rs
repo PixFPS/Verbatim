@@ -1,4 +1,9 @@
+mod belongings;
+mod disk;
 pub mod export;
+mod merge;
+mod names;
+mod speech;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -7,13 +12,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use belongings::{bring_along, delete_with, deletion_target, owned_files, staying_files, Staying};
+pub use disk::{insist, Known, Lock, Saved};
+pub(crate) use merge::{followed, lines_now};
+pub use names::{Names, Voice};
+pub use speech::Speech;
 pub use speech_core::types::{TranscriptRow, WordTiming};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub title: String,
     pub expected_speakers: usize,
-    pub names: Vec<String>,
+    pub names: Names,
     pub rows: Vec<TranscriptRow>,
     #[serde(default)]
     pub model_name: Option<String>,
@@ -21,21 +31,92 @@ pub struct Project {
     pub language: Option<String>,
     #[serde(default)]
     pub duration_secs: Option<f64>,
-    #[serde(default)]
+    /// Beside the project file. Only the names are saved: people send projects to others, and a full
+    /// path holds the Windows user name.
+    #[serde(default, serialize_with = "file_names")]
     pub audio_sources: HashMap<String, PathBuf>,
+    /// When the recording was made, noted while transcribing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<crate::recorded::Recorded>,
     #[serde(skip)]
     pub path: Option<PathBuf>,
     #[serde(skip)]
     pub is_vdesk_format: bool,
+    /// What this copy last read or wrote, to notice someone else's changes.
+    #[serde(skip)]
+    pub known: Option<Known>,
+    /// Someone else changed the same thing in the file, so [`save`](Self::save) moved this copy
+    /// to a file of its own. This is the file with the other version, until the user chose.
+    #[serde(skip)]
+    pub other_version: Option<PathBuf>,
+    /// A save kept the last version here, until the user knows.
+    #[serde(skip)]
+    pub kept_version: Option<PathBuf>,
+    /// The lines and names before a save took over someone else's, for the editor to follow.
+    #[serde(skip)]
+    pub replaced: Option<(Vec<TranscriptRow>, Names)>,
+    /// What a regrouping found, for the files beside the project. Written once the user has it.
+    #[serde(skip)]
+    pub voice_files: Vec<speech_core::pipeline::VoiceFile>,
+}
+
+fn file_names<S: serde::Serializer>(sources: &HashMap<String, PathBuf>, to: S) -> Result<S::Ok, S::Error> {
+    to.collect_map(sources.iter().map(|(source, path)| (source, path.file_name().unwrap_or_default().to_string_lossy())))
+}
+
+/// Which line it is, wherever it moves. Only in memory: files know lines by what they say.
+pub type LineId = u64;
+
+pub(crate) fn new_line_id() -> LineId {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// All lines of a project, and which ones they are.
+#[derive(Debug, Clone)]
+pub struct Lines {
+    pub rows: Vec<TranscriptRow>,
+    pub ids: Vec<LineId>,
+}
+
+impl From<Vec<TranscriptRow>> for Lines {
+    fn from(rows: Vec<TranscriptRow>) -> Self {
+        let ids = rows.iter().map(|_| new_line_id()).collect();
+        Self { rows, ids }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum EditAction {
-    UpdateRows(Vec<(usize, TranscriptRow)>),
-    ReplaceAllRows(Vec<TranscriptRow>),
+    UpdateRows(Vec<(LineId, TranscriptRow)>),
+    ReplaceAllRows(Lines),
+    /// The voice `from` was merged into `into` (its number afterwards). The rest is what undo
+    /// needs besides: names typed since are none of its business.
+    MergeVoices {
+        from: usize,
+        into: usize,
+        voice: Voice,
+        lines: Vec<LineId>,
+        /// The number of voices that was asked for.
+        expected: usize,
+        active: usize,
+        assign: usize,
+        filter: Option<usize>,
+    },
+    /// Something outside the editor changed the project. Going back restores `rows` if lines
+    /// changed, and turns the names it left (`from`) into `to`. Names typed since stay.
+    Outside {
+        rows: Option<Lines>,
+        from: Names,
+        to: Names,
+        active: usize,
+        assign: usize,
+        filter: Option<usize>,
+    },
     ReplaceProject {
-        rows: Vec<TranscriptRow>,
-        names: Vec<String>,
+        rows: Lines,
+        names: Names,
+        expected: usize,
         active: usize,
         assign: usize,
         filter: Option<usize>,
@@ -46,6 +127,16 @@ pub(crate) fn valid_source_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\', ':', '\0'])
         && !name.ends_with(['.', ' '])
+}
+
+/// What a project file has beside the project.
+#[derive(Deserialize)]
+struct Marks {
+    saves: Option<Value>,
+    voices: Option<Value>,
+    merged_voices: Option<Value>,
+    /// Only VoiceDesk files have it.
+    expected: Option<serde::de::IgnoredAny>,
 }
 
 impl Project {
@@ -61,14 +152,20 @@ impl Project {
         Self {
             title,
             expected_speakers: 1,
-            names: vec![String::new()],
+            names: vec![String::new()].into(),
             rows: Vec::new(),
             model_name: None,
             language: None,
             duration_secs: None,
             audio_sources: HashMap::new(),
+            recorded: None,
             path: None,
             is_vdesk_format: false,
+            known: None,
+            other_version: None,
+            kept_version: None,
+            replaced: None,
+            voice_files: Vec::new(),
         }
     }
 
@@ -118,26 +215,30 @@ impl Project {
         // Notepad and Excel may save UTF-8 with a byte order mark, which JSON parsers reject.
         let content = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
         if !content.trim_start().starts_with('[') {
-            return Self::parse_project(path, content);
+            return Self::parse_project(path, &raw);
         }
         #[derive(Deserialize)]
         struct ExportRow {
-            start: f64,
-            end: f64,
+            start: Option<f64>,
+            end: Option<f64>,
+            #[serde(default)]
             speaker: String,
             text: String,
             check: bool,
             source: String,
         }
         let rows: Vec<ExportRow> = serde_json::from_str(content)
-            .context("Expected a Verbatim transcript export")?;
+            .with_context(|| format!("Expected a {} transcript export", crate::spec::app_name()))?;
         anyhow::ensure!(!rows.is_empty(), "This transcript is empty");
         let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mut project = Self::new_empty(title);
         project.names.clear();
         let mut ids = HashMap::new();
         for row in rows {
-            anyhow::ensure!(row.start >= 0.0 && row.end >= row.start, "Invalid transcript timing");
+            let (Some(start), Some(end)) = (row.start, row.end) else {
+                anyhow::bail!("This transcript has no timestamps, so it can't be opened. Export it again with Include Timestamps ticked");
+            };
+            anyhow::ensure!(start >= 0.0 && end >= start, "Invalid transcript timing");
             let speaker = *ids.entry(row.speaker.clone()).or_insert_with(|| {
                 project.names.push(row.speaker);
                 project.names.len() - 1
@@ -145,7 +246,7 @@ impl Project {
             // Same limit as opening a project, so an import always reopens.
             anyhow::ensure!(speaker < 1000, "This transcript has more than 1000 voices");
             project.rows.push(TranscriptRow {
-                start: row.start, end: row.end, speaker, text: row.text,
+                start, end, speaker, text: row.text,
                 source: row.source, needs_review: row.check, words: Vec::new(),
             });
         }
@@ -153,19 +254,63 @@ impl Project {
         project.duration_secs = Some(project.rows.iter().map(|r| r.end).fold(0.0, f64::max));
         // Autosave must never replace the export or an existing edited project.
         let dest = path.with_extension(format!("import-{}.verbatim.json", uuid::Uuid::new_v4().simple()));
-        project.save_to(&dest)?;
         project.path = Some(dest);
+        project.save()?;
         Ok(project)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
         let content =
             fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
-        Self::parse_project(path, content.strip_prefix('\u{FEFF}').unwrap_or(&content))
+        Self::parse_project(path, &content)
+    }
+
+    /// Opens the backup of a damaged project as a new project beside it. The damaged file
+    /// and the backup stay as they are.
+    pub fn open_backup(path: &Path) -> Result<Self> {
+        let content = fs::read_to_string(backup_path(path))?;
+        let mut project = Self::parse_project(path, &content)?;
+        project.save_as_version_of(path)?;
+        Ok(project)
     }
 
     fn parse_project(path: &Path, content: &str) -> Result<Self> {
-        let mut project = Self::parse_project_raw(path, content)?;
+        let json = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+        Self::finish_parsing(path, content, match Self::parse_ours(path, json) {
+            Some(ours) => ours,
+            None => Self::parse_any(path, json)?,
+        })
+    }
+
+    fn parse_any(path: &Path, json: &str) -> Result<(Self, Marks)> {
+        let mut val: Value = serde_json::from_str(json).with_context(|| format!("Invalid project JSON in {}", path.display()))?;
+        let mut field = |name: &str| val.as_object_mut().and_then(|fields| fields.remove(name));
+        let marks = Marks { saves: field("saves"), voices: field("voices"), merged_voices: field("merged_voices"), expected: None };
+        Ok((Self::parse_project_raw(path, val)?, marks))
+    }
+
+    /// Much faster for a long project, but only for one this app saved. `None` for all others,
+    /// and for anything odd, which the thorough way then finds a word for.
+    fn parse_ours(path: &Path, json: &str) -> Option<(Self, Marks)> {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vdesk")) {
+            return None;
+        }
+        let marks: Marks = serde_json::from_str(json).ok()?;
+        if marks.saves.is_none() || marks.expected.is_some() {
+            return None;
+        }
+        Some((serde_json::from_str::<Self>(json).ok()?.beside(path), marks))
+    }
+
+    fn finish_parsing(path: &Path, content: &str, (mut project, marks): (Self, Marks)) -> Result<Self> {
+        let Marks { saves, voices, merged_voices: merged, .. } = marks;
+        let saves = disk::Saves::of(&serde_json::json!({ "saves": saves }));
+        // Absurd times would be saved as something that can't be opened again.
+        let sane = |t: &mut f64| *t = t.clamp(0.0, 1e9);
+        for row in &mut project.rows {
+            [&mut row.start, &mut row.end].into_iter().chain(row.words.iter_mut().flat_map(|w| [&mut w.start, &mut w.end])).for_each(sane);
+        }
+        project.duration_secs.iter_mut().for_each(sane);
         // Every voice a line uses gets a speakers-list entry, so it can be renamed and filtered.
         let used = project.rows.iter().map(|r| r.speaker.saturating_add(1)).max().unwrap_or(1);
         // A damaged number must not grow the list to millions of voices.
@@ -173,21 +318,21 @@ impl Project {
         if project.names.len() < used {
             project.names.resize(used, String::new());
         }
+        project.names.set_ids(voices, merged, content.as_bytes());
+        project.known = Some(Known::new(content.as_bytes().to_vec(), saves, &project.names.ids));
         project.expected_speakers = project.expected_speakers.max(project.names.len());
         Ok(project)
     }
 
-    fn parse_project_raw(path: &Path, content: &str) -> Result<Self> {
-        let val: Value = serde_json::from_str(content)
-            .with_context(|| format!("Invalid project JSON in {}", path.display()))?;
-
+    fn parse_project_raw(path: &Path, val: Value) -> Result<Self> {
         // Check if VoiceDesk compact format: rows are arrays [start, end, text, speaker, source, check]
         let is_vdesk = val
             .get("rows")
             .and_then(|r| r.as_array())
             .and_then(|arr| arr.first())
             .map(|first| first.is_array())
-            .unwrap_or(false)
+            // Without lines the name of the count tells: this app's own projects have another.
+            .unwrap_or_else(|| val.get("expected").is_some() && val.get("expected_speakers").is_none())
             || path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -244,7 +389,7 @@ impl Project {
             Ok(Self {
                 title,
                 expected_speakers: expected.max(names.len()),
-                names,
+                names: names.into(),
                 rows,
                 model_name: val
                     .get("model_name")
@@ -256,18 +401,32 @@ impl Project {
                     .map(|s| s.to_string()),
                 duration_secs: if duration > 0.0 { Some(duration) } else { None },
                 audio_sources,
+                recorded: None,
                 path: Some(path.to_path_buf()),
                 is_vdesk_format: true,
+                known: None,
+                other_version: None,
+                kept_version: None,
+                replaced: None,
+                voice_files: Vec::new(),
             })
         } else {
-            let mut project: Project = serde_json::from_value(val)?;
-            project.path = Some(path.to_path_buf());
-            project.is_vdesk_format = false;
-            if project.names.is_empty() {
-                project.names.push(String::new());
-            }
-            Ok(project)
+            Ok(serde_json::from_value::<Self>(val)?.beside(path))
         }
+    }
+
+    /// As it was read from the file at `path`.
+    fn beside(mut self, path: &Path) -> Self {
+        self.path = Some(path.to_path_buf());
+        self.is_vdesk_format = false;
+        if let Some(folder) = path.parent() {
+            // Projects saved before hold full paths, which stay as they are.
+            self.audio_sources.values_mut().for_each(|p| *p = folder.join(&p));
+        }
+        if self.names.is_empty() {
+            self.names.push(String::new());
+        }
+        self
     }
 
     // The background worker must never replace a different project or edits
@@ -276,21 +435,8 @@ impl Project {
         Ok((self.path.clone().context("Project has no file path")?, serde_json::to_vec(self)?))
     }
 
-    /// Atomic save (writes to `.tmp`, backs up `.previous`, then renames).
-    pub fn save(&self) -> Result<()> {
-        let path = self
-            .path
-            .as_ref()
-            .context("Project has no file path assigned")?;
-        self.save_to(path)
-    }
-
-    pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let json = if self.is_vdesk_format {
+    fn to_json(&self, saves: &disk::Saves) -> Result<String> {
+        Ok(if self.is_vdesk_format {
             let compact_rows: Vec<Value> = self
                 .rows
                 .iter()
@@ -316,39 +462,17 @@ impl Project {
                     obj[key] = value.as_str().into();
                 }
             }
+            obj["saves"] = saves.write().into();
+            for (field, value) in self.names.write_ids() {
+                obj[field] = value;
+            }
             serde_json::to_string(&obj)?
         } else {
-            serde_json::to_string_pretty(self)?
-        };
-
-        if path.exists() {
-            let old = fs::read(path)?;
-            // Map ordering and pretty printing can differ across launches.
-            if old == json.as_bytes() || serde_json::from_slice::<Value>(&old).ok()
-                == Some(serde_json::from_str::<Value>(&json)?) {
-                return Ok(());
-            }
-        }
-        // Never overwrite another project's temporary file or rotate the backup
-        // before the new contents have been written successfully.
-        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = fs::File::create_new(&tmp)?;
-        let result = (|| -> Result<()> {
-            use std::io::Write;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            if path.exists() {
-                fs::copy(path, path.with_extension("previous"))?;
-            }
-            fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result?;
-        Ok(())
+            let json = serde_json::to_string_pretty(self)?;
+            let fields = json.trim_end().strip_suffix('}').context("Not a project")?.trim_end();
+            let ids: String = self.names.write_ids().iter().map(|(field, value)| format!(",\n  \"{field}\": {value}")).collect();
+            format!("{fields},\n  \"saves\": \"{}\"{ids}\n}}", saves.write())
+        })
     }
 
     /// VoiceDesk's smart sample selection: spreads previews across the recording,
@@ -401,6 +525,56 @@ impl Project {
     }
 }
 
+/// The same for the same bytes in every version (FNV-1a).
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Where a save keeps the contents from before it. `call.json` and `call.vdesk` side by side
+/// have their own.
+pub fn backup_path(project_file: &Path) -> PathBuf {
+    let backup = if project_file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        project_file.with_extension("previous")
+    } else {
+        let name = project_file.file_name().unwrap_or_default().to_string_lossy();
+        project_file.with_file_name(format!("{name}.previous"))
+    };
+    // Windows allows names of up to 255.
+    let name = backup.file_name().unwrap_or_default().to_string_lossy();
+    if name.encode_utf16().count() <= 255 {
+        return backup;
+    }
+    let short: String = name.chars().take(100).collect();
+    backup.with_file_name(format!("{short}-{:016x}.previous", hash(name.as_bytes())))
+}
+
+/// `call.verbatim.json` is ("call", ".verbatim.json"), whatever version of it.
+fn name_parts(name: &str) -> (&str, &str) {
+    let at = name.strip_suffix(".verbatim.json").map(str::len).or_else(|| name.rfind('.')).unwrap_or(name.len());
+    let (stem, kind) = name.split_at(at);
+    let numbered = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (stem.rsplit_once(".version-").filter(|(_, n)| numbered(n)).map_or(stem, |(stem, _)| stem), kind)
+}
+
+/// What a project is called without its number, and which version of it this file is.
+pub fn version_of(path: &Path) -> (PathBuf, u32) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, kind) = name_parts(&name);
+    let number = name.strip_suffix(kind).and_then(|n| n.strip_prefix(stem)?.strip_prefix(".version-")?.parse().ok());
+    (path.with_file_name(format!("{stem}{kind}")), number.unwrap_or(1))
+}
+
+/// A free name beside a project for another version of it: `call.version-2.verbatim.json`.
+fn next_version(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, kind) = name_parts(&name);
+    let stem: String = if name.encode_utf16().count() > 220 { stem.chars().take(100).collect() } else { stem.into() };
+    (2..).map(|n| path.with_file_name(format!("{stem}.version-{n}{kind}")))
+        .find(|p| !p.exists() && !backup_path(p).exists())
+        .unwrap()
+}
+
+
 pub fn format_timestamp(secs: f64) -> String {
     let total = secs.max(0.0) as u64;
     let h = total / 3600;
@@ -435,84 +609,32 @@ fn source_names_are_plain_filenames() {
     }
 }
 
-/// Only recycle a whole folder when its name and contents match a worker job.
-/// For imported projects, shared folders and unexpected files, keep siblings.
-pub fn deletion_target(project_file: &Path, projects_root: &Path) -> Result<PathBuf> {
-    let file = std::path::absolute(project_file)?;
-    anyhow::ensure!(file.symlink_metadata()?.is_file(), "Expected a project file");
-    let folder = file.parent().context("The project file has no folder")?;
-    let Some(stem) = file.file_name().and_then(|n| n.to_str())
-        .and_then(|n| n.strip_suffix(".verbatim.json")) else { return Ok(file) };
-    let Some((timestamp, rest)) = folder.file_name().and_then(|n| n.to_str())
-        .and_then(|n| n.split_once('_')) else { return Ok(file) };
-    let Some((title, id)) = rest.rsplit_once('_') else { return Ok(file) };
-    if title != stem || id.len() != 8 || !id.bytes().all(|b| b.is_ascii_alphanumeric())
-        || chrono::NaiveDateTime::parse_from_str(timestamp, "%Y%m%d-%H%M%S").is_err()
-        || !folder.symlink_metadata()?.is_dir()
-        || folder.canonicalize()?.parent() != Some(projects_root.canonicalize()?.as_path())
-    {
-        return Ok(file);
-    }
+#[cfg(test)]
+#[path = "safety_tests.rs"]
+mod safety_tests;
 
-    let Ok(owner) = Project::load(&file) else { return Ok(file) };
-    if owner.audio_sources.is_empty() {
-        return Ok(file);
-    }
-    let backup = file.with_extension("previous");
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            return Ok(file);
-        }
-        let path = entry.path();
-        if path == file || path == backup {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Ok(file) };
-        if name == "diarize_cache.json" && owner.audio_sources.contains_key("audio") {
-            continue;
-        }
-        let Some((source, kind)) = name.split_once('.') else { return Ok(file) };
-        let known_track = matches!(source, "audio" | "mic")
-            || source.strip_prefix("track_").is_some_and(|n| n.parse::<usize>().is_ok());
-        let declared = owner.audio_sources.get(source).and_then(|p| p.file_name())
-            .is_some_and(|n| n == std::ffi::OsStr::new(&format!("{source}.wav")));
-        if !known_track || !declared || !matches!(kind, "wav" | "words.json" | "overlap.json" | "diarize_cache.json") {
-            return Ok(file);
-        }
-    }
-    Ok(folder.to_path_buf())
+/// The folder a recording was saved in for its job, `<projects>\rec-<job id>\audio.wav`.
+/// `None` for anything else, also when more than the recording is in there.
+pub fn recording_folder(job_source: &str, projects_root: &Path) -> Option<PathBuf> {
+    let source = Path::new(job_source);
+    let dir = source.parent()?;
+    let id = dir.file_name()?.to_str()?.strip_prefix("rec-")?;
+    let ours = source.file_name()? == "audio.wav"
+        && uuid::Uuid::parse_str(id).is_ok()
+        && same_file(dir.parent()?, projects_root)
+        && fs::read_dir(dir).ok()?.flatten().all(|e| e.file_name() == "audio.wav" || e.file_name() == "audio.part.wav");
+    ours.then(|| dir.to_path_buf())
+}
+
+/// Whether two paths lead to the same file, however they are spelled.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let spelled = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.into()).to_string_lossy().to_lowercase();
+    a == b || ::same_file::is_same_file(a, b).unwrap_or_else(|_| spelled(a) == spelled(b))
 }
 
 /// Moves a file or folder to the Recycle Bin so a mistaken delete can be undone.
-#[cfg(windows)]
 pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
-    };
-    anyhow::ensure!(path.exists(), "{} no longer exists", path.display());
-    // The shell API needs a plain absolute path ending in two NULs.
-    let mut from: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
-    from.extend([0, 0]);
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: std::ptr::null_mut(),
-        wFunc: FO_DELETE,
-        pFrom: from.as_ptr(),
-        pTo: std::ptr::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
-        fAnyOperationsAborted: 0,
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: std::ptr::null(),
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    anyhow::ensure!(
-        rc == 0 && op.fAnyOperationsAborted == 0 && !path.exists(),
-        "Windows couldn't move {} to the Recycle Bin (error {rc})",
-        path.display()
-    );
-    Ok(())
+    crate::recycle::recycle(&[path.to_path_buf()])
 }
 
 #[test]
@@ -529,7 +651,7 @@ fn deletion_removes_only_verbatim_project_folders() -> Result<()> {
     }
     owner.save_to(&project)?;
     fs::write(project.with_extension("previous"), "{}")?;
-    for name in ["track_1.wav", "track_1.overlap.json", "track_1.words.json",
+    for name in ["track_1.wav", "track_1.overlap.json", "track_1.spans.json", "track_1.words.json",
                  "track_1.diarize_cache.json", "mic.wav", "mic.words.json"] {
         fs::write(own.join(name), [])?;
     }
@@ -552,6 +674,47 @@ fn deletion_removes_only_verbatim_project_folders() -> Result<()> {
         let file = parent.join("team_call.verbatim.json");
         fs::write(&file, "{}")?;
         assert_eq!(deletion_target(&file, &root)?, file);
+    }
+    Ok(())
+}
+
+/// Word packs leave a list of what they corrected beside each track.
+#[test]
+fn projects_corrected_by_a_word_pack_are_deleted_whole() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let own = dir.path().join("20261221-010203_call_Abc12345");
+    fs::create_dir_all(&own)?;
+    let project = own.join("call.verbatim.json");
+    let mut owner = Project::new_empty("call".into());
+    owner.audio_sources.insert("audio".into(), own.join("audio.wav"));
+    owner.save_to(&project)?;
+    fs::write(own.join("audio.wav"), [])?;
+    fs::write(speech_core::pipeline::corrections_path(&own, "audio"), "[]")?;
+    assert_eq!(deletion_target(&project, dir.path())?, own);
+    fs::write(speech_core::pipeline::corrections_path(&own, "track_9"), "[]")?;
+    assert_eq!(deletion_target(&project, dir.path())?, project, "not one of this project's tracks");
+    Ok(())
+}
+
+#[test]
+fn an_apps_own_sidecars_go_with_the_project() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let own = dir.path().join("20261221-010203_call_Abc12345");
+    fs::create_dir_all(&own)?;
+    let project = own.join("call.verbatim.json");
+    let mut owner = Project::new_empty("call".into());
+    owner.audio_sources.insert("audio".into(), own.join("audio.wav"));
+    owner.save_to(&project)?;
+    for name in ["audio.wav", "call.notes.json", "audio.notes.json"] {
+        fs::write(own.join(name), [])?;
+    }
+    let target = |extra: &[&str]| belongings::deletion_target_with(&project, dir.path(), extra);
+    assert_eq!(target(&[])?, project, "unknown to an app that doesn't write them");
+    assert_eq!(target(&[".notes.json"])?, own);
+    for name in ["other.notes.json", "track_9.notes.json", "call.notes.txt", "call.old.notes.json"] {
+        fs::write(own.join(name), [])?;
+        assert_eq!(target(&[".notes.json"])?, project, "{name}");
+        fs::remove_file(own.join(name))?;
     }
     Ok(())
 }
@@ -653,7 +816,7 @@ fn damaged_project_files_never_crash_open_or_export() {
     let dir = tempfile::tempdir().unwrap();
     let good = dir.path().join("good.verbatim.json");
     let mut project = Project::new_empty("Café call".into());
-    project.names = vec!["Ana".into(), "".into()];
+    project.names = vec!["Ana".into(), "".into()].into();
     for i in 0..6 {
         project.rows.push(TranscriptRow {
             start: i as f64,
@@ -725,7 +888,7 @@ fn every_voice_used_by_a_line_is_listed() -> Result<()> {
     fs::write(&vdesk, r#"{"title":"Call","names":["Ann"],"rows":[[0.0,1.0,"hi",0,"audio",false],[1.0,2.0,"yo",3,"audio",false]]}"#)?;
     let json = dir.path().join("call.verbatim.json");
     let mut p = Project::new_empty("Call".into());
-    p.names = vec!["Ann".into()];
+    p.names = vec!["Ann".into()].into();
     p.rows.push(TranscriptRow { start: 0.0, end: 1.0, text: "hi".into(), speaker: 2, source: "audio".into(), needs_review: false, words: Vec::new() });
     p.save_to(&json)?;
     for (path, used) in [(&vdesk, 3usize), (&json, 2)] {
@@ -759,3 +922,45 @@ fn editing_a_voicedesk_project_keeps_its_model_and_language() -> Result<()> {
     assert_eq!(saved.rows[0].text, "edited");
     Ok(())
 }
+
+/// Projects get sent to other people.
+#[test]
+fn a_project_file_does_not_name_the_user_s_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut project = crate::project::Project::new_empty("call".into());
+    project.audio_sources.insert("audio".into(), dir.path().join("audio.wav")); // as worker/mod.rs does
+    let path = dir.path().join("call.verbatim.json");
+    project.path = Some(path.clone());
+    project.save().unwrap();
+    let saved = std::fs::read_to_string(path).unwrap().replace("\\\\", "\\");
+    assert!(!saved.contains(&dir.path().display().to_string()), "{saved}");
+}
+
+#[test]
+fn saved_audio_names_and_older_full_paths_both_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    fs::write(&audio, "x").unwrap();
+    let path = dir.path().join("call.verbatim.json");
+    let mut project = Project::new_empty("call".into());
+    project.path = Some(path.clone());
+    project.audio_sources.insert("audio".into(), audio.clone());
+    project.save().unwrap();
+    let loaded = Project::load(&path).unwrap();
+    assert_eq!(loaded.audio_sources["audio"], audio);
+    assert!(loaded.resolve_audio_path("audio").is_some());
+    // As saved by an older version, on another PC.
+    let old = fs::read_to_string(&path).unwrap().replace("\"audio.wav\"", r#""D:\\Calls\\old\\audio.wav""#);
+    fs::write(&path, old).unwrap();
+    let loaded = Project::load(&path).unwrap();
+    assert_eq!(loaded.audio_sources["audio"], Path::new(r"D:\Calls\old\audio.wav"));
+    assert_eq!(loaded.resolve_audio_path("audio").unwrap().file_name(), audio.file_name());
+}
+
+#[cfg(test)]
+#[path = "together_tests.rs"]
+mod together_tests;
+
+#[cfg(test)]
+#[path = "together_found2.rs"]
+mod together_found2;

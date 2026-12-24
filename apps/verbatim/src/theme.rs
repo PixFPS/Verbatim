@@ -1,3 +1,6 @@
+use egui::style::ScrollStyle;
+use egui::theme::{DefaultStyle, StyleProvider};
+use egui::widget_style::{ButtonStyle, StyleArgs, TextEditStyle};
 use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
     RichText, Stroke, Style, TextStyle, Vec2, Visuals,
@@ -11,7 +14,6 @@ pub const PANEL_ALT: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x25);
 pub const TABLE_HEADER: Color32 = Color32::from_rgb(0x1d, 0x1e, 0x26);
 pub const TABLE_HEADER_TEXT: Color32 = Color32::from_rgb(0xc1, 0xc2, 0xcf);
 pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x35);
-pub const ACTIVE_STROKE: Color32 = Color32::from_rgb(0x3a, 0x35, 0x52);
 pub const CONTROL: Color32 = Color32::from_rgb(0x21, 0x22, 0x2b);
 pub const CONTROL_BORDER: Color32 = Color32::from_rgb(0x38, 0x39, 0x46);
 pub const HOVER: Color32 = Color32::from_rgb(0x24, 0x25, 0x2f);
@@ -26,11 +28,68 @@ pub const ROW_PLAYING: Color32 = Color32::from_rgb(0x16, 0x26, 0x22);
 pub const KBD_BG: Color32 = Color32::from_rgb(0x20, 0x21, 0x2a);
 pub const KBD_BORDER: Color32 = Color32::from_rgb(0x30, 0x31, 0x3d);
 
-pub const PURPLE: Color32 = Color32::from_rgb(0xb9, 0x9a, 0xff);
-pub const ACCENT_TINT_BG: Color32 = Color32::from_rgb(0x28, 0x20, 0x3b);
-pub const PRIMARY_BG: Color32 = Color32::from_rgb(0x72, 0x42, 0xc9);
-pub const PRIMARY_BORDER: Color32 = Color32::from_rgb(0x93, 0x64, 0xea);
-pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x26, 0x21, 0x38);
+/// The colors that differ per app. Everything else here (surfaces, text, speaker and
+/// status colors) is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub accent: Color32,
+    pub accent_tint_bg: Color32,
+    pub primary_bg: Color32,
+    pub primary_border: Color32,
+    pub row_selected: Color32,
+    pub active_stroke: Color32,
+    /// Behind selected text.
+    pub selection_bg: Color32,
+    /// A button while it is held down.
+    pub pressed_bg: Color32,
+    /// Brand mark, and a selected radio button.
+    pub emblem_bg: Color32,
+    pub emblem_border: Color32,
+}
+
+impl Palette {
+    pub const VIOLET: Self = Self {
+        accent: Color32::from_rgb(0xb9, 0x9a, 0xff),
+        accent_tint_bg: Color32::from_rgb(0x28, 0x20, 0x3b),
+        primary_bg: Color32::from_rgb(0x72, 0x42, 0xc9),
+        primary_border: Color32::from_rgb(0x93, 0x64, 0xea),
+        row_selected: Color32::from_rgb(0x26, 0x21, 0x38),
+        active_stroke: Color32::from_rgb(0x3a, 0x35, 0x52),
+        selection_bg: Color32::from_rgb(0x4b, 0x2e, 0x83),
+        pressed_bg: Color32::from_rgb(0x2d, 0x2b, 0x3d),
+        emblem_bg: Color32::from_rgb(0x28, 0x1e, 0x42),
+        emblem_border: Color32::from_rgb(0x5d, 0x40, 0xa8),
+    };
+}
+
+/// The running app's colors, from its [`AppSpec`](crate::AppSpec).
+pub fn palette() -> &'static Palette {
+    &crate::spec::spec().palette
+}
+
+pub fn accent() -> Color32 {
+    palette().accent
+}
+
+pub fn accent_tint_bg() -> Color32 {
+    palette().accent_tint_bg
+}
+
+pub fn primary_bg() -> Color32 {
+    palette().primary_bg
+}
+
+pub fn primary_border() -> Color32 {
+    palette().primary_border
+}
+
+pub fn row_selected() -> Color32 {
+    palette().row_selected
+}
+
+pub fn active_stroke() -> Color32 {
+    palette().active_stroke
+}
 
 pub const GREEN: Color32 = Color32::from_rgb(0x57, 0xdf, 0xad);
 pub const GREEN_BG: Color32 = Color32::from_rgb(0x18, 0x35, 0x2f);
@@ -54,7 +113,7 @@ pub const SECTION_GAP: f32 = 16.0;
 
 pub const PANEL_RADIUS: u8 = 14;
 pub const CONTROL_RADIUS: u8 = 9;
-pub const TAG_RADIUS: u8 = 6;
+pub const TAG_RADIUS: u8 = 5;
 
 /// Accessible, high-contrast speaker colors tuned for #18191f dark panels
 pub const SPEAKER_COLORS: &[Color32] = &[
@@ -87,6 +146,7 @@ pub const SEMIBOLD_FONT: &str = "InterSemiBold";
 pub const BOLD_FONT: &str = "InterBold";
 
 pub fn install_fonts_and_theme(ctx: &Context) {
+    crate::focus::install(ctx);
     let mut fonts = FontDefinitions::default();
 
     fonts.font_data.insert(
@@ -122,10 +182,12 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             .insert("SegoeUISymbol".to_owned(), FontData::from_owned(sym_bytes).into());
         extra_fallbacks.push("SegoeUISymbol".to_owned());
     }
+    // Without the light Latin font of egui: Inter has those letters, and for Russian and Greek
+    // `scripts` finds one that also has a bold weight.
     let default_prop_tail: Vec<String> = fonts
         .families
         .get(&FontFamily::Proportional)
-        .cloned()
+        .map(|fonts| fonts.iter().filter(|f| *f != "Ubuntu-Light").cloned().collect())
         .unwrap_or_default();
 
     let mut prop_list = vec!["Inter-Regular".to_owned()];
@@ -161,6 +223,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
         .insert(FontFamily::Name(BOLD_FONT.into()), bold_list);
 
     ctx.set_fonts(fonts);
+    crate::scripts::install(ctx);
 
     let mut style = Style::default();
     let mut visuals = Visuals::dark();
@@ -169,9 +232,9 @@ pub fn install_fonts_and_theme(ctx: &Context) {
     visuals.window_fill = PANEL;
     visuals.extreme_bg_color = Color32::from_rgb(0x13, 0x14, 0x1a);
     visuals.faint_bg_color = PANEL_ALT;
-    visuals.code_bg_color = CONTROL;
+    visuals.code.bg_color = CONTROL;
     visuals.override_text_color = Some(INK);
-    visuals.hyperlink_color = PURPLE;
+    visuals.hyperlink_color = accent();
     visuals.warn_fg_color = YELLOW;
     visuals.error_fg_color = RED;
 
@@ -179,8 +242,8 @@ pub fn install_fonts_and_theme(ctx: &Context) {
     visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x39, 0x3a, 0x46));
     visuals.menu_corner_radius = CornerRadius::same(10);
 
-    visuals.selection.bg_fill = Color32::from_rgb(0x4b, 0x2e, 0x83);
-    visuals.selection.stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.selection.bg_fill = palette().selection_bg;
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent());
 
     let r = CornerRadius::same(CONTROL_RADIUS);
 
@@ -198,24 +261,25 @@ pub fn install_fonts_and_theme(ctx: &Context) {
 
     visuals.widgets.hovered.bg_fill = HOVER;
     visuals.widgets.hovered.weak_bg_fill = HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent());
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.hovered.corner_radius = r;
     visuals.widgets.hovered.expansion = 0.0;
 
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x2d, 0x2b, 0x3d);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x2d, 0x2b, 0x3d);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, PURPLE);
+    visuals.widgets.active.bg_fill = palette().pressed_bg;
+    visuals.widgets.active.weak_bg_fill = palette().pressed_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, accent());
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.active.corner_radius = r;
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = HOVER;
     visuals.widgets.open.weak_bg_fill = HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, PURPLE);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, accent());
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, INK);
     visuals.widgets.open.corner_radius = r;
 
+    keep_settled_look(&mut style, &mut visuals);
     style.visuals = visuals;
 
     style.text_styles.insert(
@@ -239,13 +303,107 @@ pub fn install_fonts_and_theme(ctx: &Context) {
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(13.0, 7.0);
     style.spacing.interact_size = Vec2::new(40.0, 34.0);
-    style.spacing.scroll.bar_width = 7.0;
-    style.spacing.scroll.bar_inner_margin = 4.0;
-    style.spacing.scroll.bar_outer_margin = 2.0;
-    style.spacing.scroll.floating = false;
-    style.spacing.scroll.foreground_color = false;
+    style.spacing.scroll = always_visible_bars();
+    // Six rows, so a short list needs no scroll bar.
+    style.spacing.combo_height = 260.0;
 
-    ctx.set_style(style);
+    // Windows may be in light or dark mode; Verbatim looks the same in both.
+    let style = std::sync::Arc::new(style);
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+    // egui closes the app on Ctrl+Q unless told not to.
+    ctx.options_mut(|o| o.quit_shortcuts.clear());
+    ctx.replace_widget_theme::<ButtonStyle>(SettledLook);
+    ctx.replace_widget_theme::<TextEditStyle>(SettledLook);
+}
+
+/// Buttons, drop-downs and text boxes as designed, where egui's own differ.
+struct SettledLook;
+
+impl StyleProvider<ButtonStyle> for SettledLook {
+    fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
+        let mut look: ButtonStyle = DefaultStyle.style(args);
+        look.atom_layout.text_style.font_id = TextStyle::Button.resolve(args.style);
+        look
+    }
+}
+
+impl StyleProvider<TextEditStyle> for SettledLook {
+    fn style(&mut self, args: &StyleArgs<'_>) -> TextEditStyle {
+        let mut look: TextEditStyle = DefaultStyle.style(args);
+        // As tall as the text and its margin, not as a button.
+        look.atom_layout.min_size = Vec2::ZERO;
+        look.hint_text_color = INK_3;
+        look
+    }
+}
+
+/// Scroll bars that keep their own room and never fade. They are floating ones made to look
+/// solid, because in egui 0.38 a solid bar vanishes where its area runs past the window edge.
+fn always_visible_bars() -> ScrollStyle {
+    let (width, inner, outer) = (7.0, 4.0, 2.0);
+    ScrollStyle {
+        bar_width: width,
+        floating_width: width,
+        bar_inner_margin: inner,
+        bar_outer_margin: outer,
+        floating_allocated_width: inner + width + outer,
+        foreground_color: false,
+        dormant_background_opacity: 1.0,
+        active_background_opacity: 1.0,
+        interact_background_opacity: 1.0,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        ..overlay_bars()
+    }
+}
+
+/// Scroll bars that take no room and show while the pointer is over the list.
+pub fn overlay_bars() -> ScrollStyle {
+    let mut style = ScrollStyle::floating();
+    // egui would also darken the ends of the list.
+    style.fade.strength = 0.0;
+    style
+}
+
+/// egui's own defaults change between releases. These are the ones the design was made with.
+fn keep_settled_look(style: &mut Style, visuals: &mut Visuals) {
+    style.animation_time = 1.0 / 12.0;
+    style.interaction.resize_grab_radius_side = 5.0;
+
+    visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.55);
+    visuals.handle_shape = egui::style::HandleShape::Circle;
+    visuals.table.striped = false;
+    visuals.table.cell_margin = Margin::ZERO;
+    for widget in [&mut visuals.widgets.noninteractive, &mut visuals.widgets.inactive, &mut visuals.widgets.open] {
+        widget.expansion = 0.0;
+    }
+}
+
+/// Fixed-width text with every letter a whole number of screen pixels wide, so letters look
+/// alike and line up. egui 0.31 did this for all text; 0.38 puts letters between pixels.
+pub fn mono(ui: &egui::Ui, text: impl Into<String>, size: f32) -> RichText {
+    /// Of JetBrains Mono, relative to the font size.
+    const HEIGHT: f32 = 1.32;
+    const LETTER: f32 = 0.6;
+    let scale = ui.ctx().pixels_per_point();
+    let pixels = (size * scale * HEIGHT).round() / HEIGHT;
+    let letter = pixels * LETTER;
+    RichText::new(text.into())
+        .monospace()
+        .size(pixels / scale)
+        .extra_letter_spacing((letter.round() - letter) / scale)
+}
+
+/// [`mono`] text on one line, for a painter.
+pub fn mono_galley(ui: &egui::Ui, text: impl Into<String>, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    egui::WidgetText::from(mono(ui, text, size).color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Monospace,
+    )
 }
 
 pub fn panel_frame() -> Frame {
@@ -270,7 +428,7 @@ pub fn action_button(text: &str, primary: bool) -> egui::Button<'_> {
     }
 }
 
-/// Crisp custom-drawn checkbox with a real rounded box, visible border, and purple checked fill.
+/// Crisp custom-drawn checkbox with a real rounded box, visible border, and accent checked fill.
 pub fn styled_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -281,12 +439,15 @@ pub fn styled_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> eg
             } else {
                 MUTED
             }))
-            .sense(egui::Sense::click()),
+            .truncate()
+            .sense(egui::Sense::CLICK),
         );
+        crate::focus::ring(&resp, rect.union(label_resp.rect));
         if (resp.clicked() || label_resp.clicked()) && ui.is_enabled() {
             *checked = !*checked;
             resp.mark_changed();
         }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, label));
         let hovered = resp.hovered() || label_resp.hovered();
         let (fill, stroke) = if !ui.is_enabled() {
             (
@@ -294,9 +455,9 @@ pub fn styled_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> eg
                 Stroke::new(1.0_f32, BORDER),
             )
         } else if *checked {
-            (PRIMARY_BG, Stroke::new(1.0_f32, PRIMARY_BORDER))
+            (primary_bg(), Stroke::new(1.0_f32, primary_border()))
         } else if hovered {
-            (HOVER, Stroke::new(1.0_f32, PURPLE))
+            (HOVER, Stroke::new(1.0_f32, accent()))
         } else {
             (CONTROL, Stroke::new(1.0_f32, CHECKBOX_BORDER))
         };
@@ -365,8 +526,8 @@ pub fn primary_button(text: &str) -> egui::Button<'_> {
             .font(FontId::new(13.5, FontFamily::Name(SEMIBOLD_FONT.into())))
             .color(Color32::WHITE),
     )
-    .fill(PRIMARY_BG)
-    .stroke(Stroke::new(1.0_f32, PRIMARY_BORDER))
+    .fill(primary_bg())
+    .stroke(Stroke::new(1.0_f32, primary_border()))
     .corner_radius(CornerRadius::same(CONTROL_RADIUS))
     .min_size(Vec2::new(0.0, 34.0))
 }
@@ -407,16 +568,12 @@ pub fn danger_button(text: &str) -> egui::Button<'_> {
     .min_size(Vec2::new(0.0, 34.0))
 }
 
+/// A small label that is clearly no button, as high in a row of buttons as anywhere else.
 pub fn status_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(TAG_RADIUS))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .font(FontId::new(12.0, FontFamily::Name(SEMIBOLD_FONT.into())))
-                    .color(fg),
-            );
-        });
+    let font = FontId::new(11.5, FontFamily::Name(SEMIBOLD_FONT.into()));
+    let galley = ui.painter().layout_no_wrap(text.into(), font, fg);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + Vec2::new(12.0, 4.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(TAG_RADIUS), bg);
+    ui.painter().galley(rect.min + Vec2::new(6.0, 2.0), galley, fg);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }

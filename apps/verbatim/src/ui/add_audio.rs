@@ -1,14 +1,15 @@
-use crate::models::AsrBackend;
 use crate::storage::{AppSettings, JobStatus, TranscriptionJobRecord};
 use crate::theme::{
     self, action_button, muted, panel_frame, secondary_button, section_title, semibold,
-    status_badge, BORDER, CONTROL, GREEN, GREEN_BG, INK, MUTED, PURPLE, SURFACE_SUNKEN,
+    status_badge, BORDER, CONTROL, GREEN, GREEN_BG, INK, MUTED, accent, SURFACE_SUNKEN,
 };
 use crate::ui::components;
+use crate::ui::later::{arrived, Later};
 use crate::ui::model_picker::engine_summary;
 use egui::{Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui, Vec2};
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub enum AddAudioAction {
     None,
@@ -19,12 +20,80 @@ pub enum AddAudioAction {
     GoToModels,
 }
 
+/// How many projects the page shows.
+const RECENT: usize = 4;
+
+/// Which of the finished projects are still where they were saved. Another thread looks, as the
+/// folder can be on a drive that doesn't answer.
+#[derive(Default)]
+pub struct Recent {
+    there: HashMap<PathBuf, bool>,
+    looking: Option<Later<Vec<(PathBuf, bool)>>>,
+    looked: Option<Instant>,
+    /// Those the page shows since it was opened. One that turns out to be gone keeps its place.
+    shown: Vec<PathBuf>,
+    /// When the page was drawn last.
+    drawn: u64,
+}
+
+impl Recent {
+    const AGAIN: Duration = Duration::from_secs(2);
+
+    fn look(&mut self, ui: &Ui, jobs: &[TranscriptionJobRecord]) {
+        let now = ui.ctx().cumulative_pass_nr();
+        let opened = now > self.drawn + 2;
+        self.drawn = now;
+        if opened {
+            self.shown.clear();
+        }
+        let again = self.looking.is_none() && self.looked.is_none_or(|t| t.elapsed() > Self::AGAIN);
+        if opened || again {
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for path in finished(jobs).map(|(_, path)| path) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            let look = move || {
+                let mut there = 0;
+                let mut seen = Vec::new();
+                for path in paths {
+                    let exists = path.exists();
+                    seen.push((path, exists));
+                    there += usize::from(exists);
+                    if there == RECENT {
+                        break;
+                    }
+                }
+                seen
+            };
+            self.looking = Some(if opened { Later::start(look) } else { Later::look(look) });
+            self.looked = Some(Instant::now());
+        }
+        if let Some(Ok(seen)) = arrived(&mut self.looking, ui.ctx()) {
+            self.there.extend(seen);
+        }
+        ui.ctx().request_repaint_after(Self::AGAIN);
+    }
+
+    fn is_there(&self, path: &Path) -> bool {
+        self.there.get(path).copied().unwrap_or(true)
+    }
+}
+
+fn finished(jobs: &[TranscriptionJobRecord]) -> impl Iterator<Item = (&TranscriptionJobRecord, PathBuf)> {
+    jobs.iter().filter(|job| job.status == JobStatus::Completed).filter_map(|job| Some((job, PathBuf::from(job.project_path.as_ref()?))))
+}
+
 pub fn show_add_audio_view(
     ui: &mut Ui,
     settings: &AppSettings,
     last_project_title: Option<&str>,
     last_project_path: Option<&PathBuf>,
     jobs: &[TranscriptionJobRecord],
+    watch_problem: Option<&str>,
+    opening: Option<&Path>,
+    known: &mut Recent,
 ) -> AddAudioAction {
     let mut action = AddAudioAction::None;
 
@@ -46,13 +115,13 @@ pub fn show_add_audio_view(
                     icon_rect,
                     12.0,
                     if dragging_files {
-                        theme::ACCENT_TINT_BG
+                        theme::accent_tint_bg()
                     } else {
                         CONTROL
                     },
                     Stroke::new(
                         1.0_f32,
-                        if dragging_files { PURPLE } else { BORDER },
+                        if dragging_files { accent() } else { BORDER },
                     ),
                     egui::StrokeKind::Inside,
                 );
@@ -60,7 +129,7 @@ pub fn show_add_audio_view(
                     ui.painter(),
                     icon_rect.center(),
                     20.0,
-                    if dragging_files { PURPLE } else { MUTED },
+                    if dragging_files { accent() } else { MUTED },
                 );
                 ui.add_space(12.0);
                 ui.label(section_title("Drop Audio or Video Files Here"));
@@ -113,7 +182,7 @@ pub fn show_add_audio_view(
     let dz_rect = dz_resp.rect.shrink(1.0);
     let dash_stroke = Stroke::new(
         1.5_f32,
-        if dragging_files { PURPLE } else { theme::CONTROL_BORDER },
+        if dragging_files { accent() } else { theme::CONTROL_BORDER },
     );
     let p = ui.painter();
     let corners = [
@@ -128,38 +197,27 @@ pub fn show_add_audio_view(
 
     ui.add_space(theme::SECTION_GAP);
 
-    // Collect up to 4 recent projects (current open project + completed queue jobs on disk)
+    // The open project, then finished ones that are still on the disk.
+    known.look(ui, jobs);
     let mut recent: Vec<(String, String, PathBuf)> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    if let (Some(title), Some(path)) = (last_project_title, last_project_path) {
-        if seen.insert(path.clone()) {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("project");
-            recent.push((title.to_string(), format!("Open · {stem}"), path.clone()));
-        }
+    let stem = |path: &Path| path.file_stem().and_then(|s| s.to_str()).unwrap_or("project").to_owned();
+    if let Some(path) = opening {
+        let title = finished(jobs).find(|(_, p)| p == path).map(|(job, _)| job.title.clone());
+        recent.push((title.unwrap_or_else(|| stem(path)), format!("Opening… · {}", stem(path)), path.to_owned()));
+    } else if let (Some(title), Some(path)) = (last_project_title, last_project_path) {
+        recent.push((title.to_string(), format!("Open · {}", stem(path)), path.clone()));
     }
-    for job in jobs {
-        if recent.len() >= 4 {
+    for (job, path) in finished(jobs) {
+        if recent.len() >= RECENT {
             break;
         }
-        if job.status != JobStatus::Completed {
+        if recent.iter().any(|(.., p)| *p == path) || !(known.is_there(&path) || known.shown.contains(&path)) {
             continue;
         }
-        let Some(ref raw) = job.project_path else {
-            continue;
-        };
-        let p = PathBuf::from(raw);
-        if p.exists() && seen.insert(p.clone()) {
-            let when = job
-                .created_at
-                .with_timezone(&chrono::Local)
-                .format("%d %b · %H:%M")
-                .to_string();
-            recent.push((job.title.clone(), when, p));
-        }
+        let when = job.created_at.with_timezone(&chrono::Local).format("%d %b · %H:%M").to_string();
+        recent.push((job.title.clone(), when, path));
     }
+    known.shown = recent.iter().map(|(.., path)| path.clone()).collect();
 
     // Two cards of the same height on one grid: Recent Projects and Active Engine.
     let rows = recent.len().max(1) as f32;
@@ -169,14 +227,18 @@ pub fn show_add_audio_view(
         ui.spacing_mut().item_spacing.x = 16.0;
         home_card(ui, col_w, body_h, "Recent Projects", |_| {}, |ui| {
             if recent.is_empty() {
-                card_row(ui, |ui| { ui.label(muted("No recent projects yet. Import a file or start recording.")); }, |_| {});
+                card_row(ui, |ui| { ui.label(muted("None yet. Import a file or start recording.")); }, |_| {});
             }
             for (idx, (title, meta, path)) in recent.iter().enumerate() {
                 if idx > 0 {
                     let (gap, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CARD_ROW_GAP), egui::Sense::hover());
                     ui.painter().hline(gap.x_range(), gap.center().y, Stroke::new(1.0_f32, theme::HAIRLINE));
                 }
-                let label = if idx == 0 && last_project_path == Some(path) { "Open in Review" } else { "Open" };
+                let is_opening = opening == Some(path.as_path());
+                let is_open = last_project_path == Some(path);
+                let label = if idx == 0 && (is_opening || is_open) { "Open in Review" } else { "Open" };
+                let gone = !is_open && !known.is_there(path);
+                let meta = if gone { "Moved or deleted" } else { meta };
                 card_row(
                     ui,
                     |ui| {
@@ -184,18 +246,20 @@ pub fn show_add_audio_view(
                         ui.add(egui::Label::new(RichText::new(meta).size(12.0).color(theme::INK_3)).truncate())
                             .on_hover_text(path.to_string_lossy());
                     },
-                    |ui| {
-                        if ui.add(secondary_button(label).min_size(Vec2::new(0.0, 32.0))).clicked() {
+                    |ui| components::own(ui, ("recent project", path), |ui| {
+                        if ui.add_enabled(!is_opening && !gone, secondary_button(label).min_size(Vec2::new(0.0, 32.0))).clicked() {
                             action = AddAudioAction::OpenPath(path.clone());
                         }
-                    },
+                    }),
                 );
             }
         });
 
         let (model_display, hw, on_gpu) = engine_summary(settings);
         let folder_watch = |ui: &mut Ui| {
-            if settings.folder_watch.enabled {
+            if let (true, Some(problem)) = (settings.folder_watch.enabled, watch_problem) {
+                ui.scope(|ui| status_badge(ui, "Watched Folder Missing", theme::YELLOW, theme::YELLOW_BG)).response.on_hover_text(problem);
+            } else if settings.folder_watch.enabled {
                 status_badge(ui, "Folder Watch On", GREEN, GREEN_BG);
             }
         };
@@ -206,7 +270,7 @@ pub fn show_add_audio_view(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 17.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.5, if on_gpu { GREEN } else { PURPLE });
+                        ui.painter().circle_filled(dot.center(), 3.5, if on_gpu { GREEN } else { accent() });
                         ui.add(egui::Label::new(semibold(&model_display).size(14.0).color(INK)).truncate());
                     });
                     ui.add(egui::Label::new(RichText::new(hw).size(12.0).color(theme::INK_3)).truncate());
@@ -266,6 +330,7 @@ fn card_row(ui: &mut Ui, text: impl FnOnce(&mut Ui), control: impl FnOnce(&mut U
 
 #[test]
 fn engine_card_describes_cloud_and_local_engines() {
+    use crate::models::AsrBackend;
     let mut s = AppSettings::default();
     s.default_backend = AsrBackend::OpenAiApi;
     s.use_gpu = false;
@@ -298,8 +363,8 @@ fn a_badge_does_not_make_a_home_card_taller() {
     // Fonts load on the first pass.
     for _ in 0..2 {
         heights.clear();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 for on in [false, true] {
                     let card = ui.scope(|ui| {
                         let badge = |ui: &mut Ui| if on { status_badge(ui, "Folder Watch On", GREEN, GREEN_BG) };
@@ -309,6 +374,7 @@ fn a_badge_does_not_make_a_home_card_taller() {
                 }
             });
         });
+        output.drop_without_applying_deltas();
     }
     assert_eq!(heights[0], heights[1]);
 }

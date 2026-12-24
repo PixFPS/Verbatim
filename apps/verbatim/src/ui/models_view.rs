@@ -3,6 +3,7 @@
 //! Sections run Required, Recommended, Transcription, Add-ons, then anything
 //! installed earlier that is no longer offered. Each row is a provider logo, a
 //! name with one line of detail, the size, and a single control.
+use crate::focus::Following;
 use crate::models::download::DownloadProgress;
 use crate::models::gpu_pack::{self, NvidiaGpu};
 use crate::models::{
@@ -13,7 +14,7 @@ use crate::models::{
 use crate::storage::AppSettings;
 use crate::theme::{
     self, action_button, danger_button, muted, secondary_button, semibold, BORDER, GREEN,
-    HAIRLINE, INK, MUTED, PANEL, PURPLE, RED, SEMIBOLD_FONT, YELLOW,
+    HAIRLINE, INK, MUTED, PANEL, accent, RED, SEMIBOLD_FONT, YELLOW,
 };
 use crate::ui::components;
 use crate::ui::logos::{self, Provider};
@@ -60,7 +61,6 @@ pub fn show_models_view(
     let mut action = ModelsAction::None;
     let any_local_asr_installed = !crate::models::installed_models().is_empty();
     let first_setup = !any_local_asr_installed && settings.default_backend != AsrBackend::OpenAiApi;
-    let gpu_fits = matches!(nvidia, NvidiaStatus::Found(g) if g.supported());
 
     theme::centered(ui, PAGE_MAX_W, |ui| {
         components::page_header(ui, "Models", None, |ui| {
@@ -68,7 +68,7 @@ pub fn show_models_view(
                 action = ModelsAction::ImportCustomGgml;
             }
             if ui.add(secondary_button("Open Folder")).on_hover_text(models_dir().to_string_lossy()).clicked() {
-                let _ = std::process::Command::new("explorer").arg(models_dir()).spawn();
+                let _ = crate::open_folder(&models_dir());
             }
         });
         ui.add_space(-10.0);
@@ -89,7 +89,7 @@ pub fn show_models_view(
         for m in all.iter() {
             if m.is_required() {
                 required.push(m);
-            } else if m.id == RECOMMENDED_ASR_ID || (m.id == NVIDIA_PACK_ID && gpu_fits) {
+            } else if m.id == RECOMMENDED_ASR_ID {
                 recommended.push(m);
             } else if !m.is_offered() {
                 if is_model_installed(m) {
@@ -106,7 +106,7 @@ pub fn show_models_view(
         ScrollArea::vertical()
             .id_salt("models_catalog_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_following(ui, |ui| {
                 // Keep the panels clear of the scrollbar.
                 ui.set_max_width(ui.available_width() - 14.0);
                 let sections: [(&str, &str, &[&ModelSpec]); 5] = [
@@ -142,14 +142,14 @@ pub fn show_models_view(
                             let model_id = format!("custom:{name}");
                             let is_default = settings.default_backend == AsrBackend::WhisperCpp
                                 && settings.default_model_id == model_id;
-                            let mut r = row(ui, Provider::Custom);
+                            let mut r = row(ui, &model_id, Provider::Custom);
                             r.text.add(egui::Label::new(semibold(&name).size(14.0).color(INK)).truncate());
                             company_line(&mut r.text, Provider::Custom, |ui| details(ui, &model_id, &path.to_string_lossy()));
                             if let Ok(meta) = path.metadata() {
-                                r.size.label(RichText::new(format_size(meta.len() >> 20)).monospace().size(12.0).color(MUTED));
+                                r.size.label(crate::theme::mono(&r.size, format_size(meta.len() >> 20), 12.0).color(MUTED));
                             }
                             if is_default {
-                                marker(&mut r.control, "Default", PURPLE);
+                                marker(&mut r.control, "Default", accent());
                             } else if r.control.add(secondary_button("Use").min_size(Vec2::new(96.0, 30.0))).clicked() {
                                 action = ModelsAction::SetDefaultModel { backend: AsrBackend::WhisperCpp, model_id };
                             }
@@ -165,24 +165,65 @@ pub fn show_models_view(
 /// Where each engine runs right now.
 fn engine_line(ui: &mut Ui, settings: &AppSettings) {
     let whisper_gpu = settings.use_gpu && cfg!(feature = "vulkan");
-    let (onnx, onnx_gpu) = match (settings.use_gpu, gpu_pack::is_active()) {
-        (false, _) => ("CPU", false),
-        (true, true) => ("NVIDIA CUDA", true),
-        (true, false) => ("DirectML", true),
-    };
+    let parakeet = parakeet_runs_on(settings.use_gpu);
+    // Without the NVIDIA pack, the processor is the faster one for these.
+    let speakers = if settings.use_gpu && gpu_pack::is_active() { "NVIDIA CUDA" } else { "CPU" };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (label, place, on_gpu) in [
-            ("Whisper", if whisper_gpu { "Vulkan GPU" } else { "CPU" }, whisper_gpu),
-            ("Parakeet and speakers", onnx, onnx_gpu),
-        ] {
+        for (label, place) in [("Whisper", if whisper_gpu { "Vulkan GPU" } else { "CPU" }), ("Parakeet", parakeet), ("Speaker Identification", speakers)] {
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot.center(), 3.0, if on_gpu { GREEN } else { MUTED });
+            ui.painter().circle_filled(dot.center(), 3.0, if place == "CPU" { MUTED } else { GREEN });
             ui.label(muted(format!("{label} on")));
             ui.label(RichText::new(place).size(13.0).color(INK));
             ui.add_space(10.0);
         }
     });
+    // Keeps its place while the switch is off, so that nothing below it moves.
+    if let Some(text) = not_on_the_card() {
+        ui.add_visible(settings.use_gpu, egui::Label::new(muted(text)));
+    }
+}
+
+pub(super) fn parakeet_runs_on(use_gpu: bool) -> &'static str {
+    let encoder = crate::models::find_spec(RECOMMENDED_ASR_ID).map(|s| crate::models::model_primary_path(&s)).unwrap_or_default();
+    match crate::compute::expected_backend(&encoder, use_gpu) {
+        "CUDA" => "NVIDIA CUDA",
+        place => place,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// As on a PC whose graphics card can't run the models.
+    pub(super) static PRETEND_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What the graphics card was tried for and couldn't do.
+fn not_on_the_card() -> Option<String> {
+    #[cfg(test)]
+    if PRETEND_REFUSED.get() {
+        return left_to_the_processor(true, true);
+    }
+    let separation_fails = crate::compute::expected_backend(&crate::models::resolve_separator(), true) == "CPU";
+    left_to_the_processor(parakeet_runs_on(true) == "CPU", separation_fails)
+}
+
+fn left_to_the_processor(parakeet: bool, separation: bool) -> Option<String> {
+    let (what, runs) = match (parakeet, separation) {
+        (true, true) => ("Parakeet and voice separation", "they run"),
+        (true, false) => ("Parakeet", "it runs"),
+        (false, true) => ("Voice separation", "it runs"),
+        (false, false) => return None,
+    };
+    Some(format!("{what} can't use your graphics card, so {runs} on the processor. {} tries again after a driver or app update.", crate::spec::app_name()))
+}
+
+#[test]
+fn the_page_says_when_the_card_is_not_used() {
+    assert_eq!(left_to_the_processor(false, false), None);
+    let text = left_to_the_processor(true, false).unwrap();
+    assert!(text.starts_with("Parakeet can't use your graphics card, so it runs on the processor. "), "{text}");
+    assert!(left_to_the_processor(true, true).unwrap().contains("so they run"));
 }
 
 fn section(ui: &mut Ui, title: &str, hint: &str, rows: impl FnOnce(&mut Ui)) {
@@ -224,11 +265,11 @@ struct Row {
     trailing: Ui,
 }
 
-fn row(ui: &mut Ui, provider: Provider) -> Row {
+fn row(ui: &mut Ui, key: &str, provider: Provider) -> Row {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::hover());
-    let mut child = |r: Rect, layout: Layout| ui.new_child(UiBuilder::new().max_rect(r).layout(layout));
+    let mut child = |part: &str, r: Rect, layout: Layout| ui.new_child(UiBuilder::new().scope_id(egui::Id::unique(("model", key, part))).max_rect(r).layout(layout));
     let logo = Rect::from_center_size(pos2(rect.left() + LOGO * 0.5, rect.center().y), Vec2::splat(LOGO));
-    logos::show(&mut child(logo, Layout::left_to_right(Align::Center)), provider, LOGO);
+    logos::show(&mut child("logo", logo, Layout::left_to_right(Align::Center)), provider, LOGO);
     let trailing = Rect::from_min_max(pos2(rect.right() - TRAILING_W, rect.top()), rect.right_bottom());
     let control = Rect::from_min_max(
         pos2(trailing.left() - 8.0 - CONTROL_W, rect.top()),
@@ -239,13 +280,13 @@ fn row(ui: &mut Ui, provider: Provider) -> Row {
         pos2(control.left() - 16.0, rect.bottom()),
     );
     let text = Rect::from_min_max(pos2(logo.right() + 14.0, rect.top() + 11.0), pos2(size.left() - 12.0, rect.bottom()));
-    let mut text = child(text, Layout::top_down(Align::Min));
+    let mut text = child("text", text, Layout::top_down(Align::Min));
     text.spacing_mut().item_spacing.y = 3.0;
     Row {
         text,
-        size: child(size, Layout::right_to_left(Align::Center)),
-        control: child(control, Layout::left_to_right(Align::Center)),
-        trailing: child(trailing, Layout::right_to_left(Align::Center)),
+        size: child("size", size, Layout::right_to_left(Align::Center)),
+        control: child("control", control, Layout::left_to_right(Align::Center)),
+        trailing: child("trailing", trailing, Layout::right_to_left(Align::Center)),
     }
 }
 
@@ -263,11 +304,11 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
     let provider = Provider::of(spec.id);
     let installed = is_model_installed(spec);
     let is_default = spec.backend.is_some_and(|b| b == cx.settings.default_backend) && cx.settings.default_model_id == spec.id;
-    let confirm_id = egui::Id::new(("confirm_model_delete", spec.id));
+    let confirm_id = egui::Id::unique(("confirm_model_delete", spec.id));
     let confirming = installed && ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
     let notice = notice(spec, cx.nvidia);
     let failed = cx.download_errors.get(spec.id).filter(|_| !installed && !cx.active_downloads.contains_key(spec.id));
-    let Row { text: mut t, size: mut s, control: mut c, trailing: mut tr } = row(ui, provider);
+    let Row { text: mut t, size: mut s, control: mut c, trailing: mut tr } = row(ui, spec.id, provider);
 
     t.add(egui::Label::new(semibold(display_name(spec)).size(14.0).color(INK)).truncate());
     if confirming {
@@ -283,11 +324,11 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
         });
     }
     let size_mb = if installed { installed_mb(spec) } else { spec.size_mb };
-    s.label(RichText::new(format_size(size_mb)).monospace().size(12.0).color(MUTED));
+    s.label(crate::theme::mono(&s, format_size(size_mb), 12.0).color(MUTED));
 
     if let Some(prog) = cx.active_downloads.get(spec.id) {
         download_progress(&mut c, prog);
-        if components::icon_button(&mut tr, 28.0, true, crate::paint::paint_close_x).on_hover_text("Cancel download").clicked() {
+        if components::icon_button(&mut tr, 30.0, true, &format!("Cancel download of {}", display_name(spec)), crate::paint::paint_close_x).on_hover_text("Cancel download").clicked() {
             action = Some(ModelsAction::CancelDownload(spec.id.to_string()));
         }
     } else if confirming {
@@ -304,7 +345,7 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
         }
     } else if installed {
         match spec.backend {
-            Some(_) if is_default => marker(&mut c, "Default", PURPLE),
+            Some(_) if is_default => marker(&mut c, "Default", accent()),
             Some(backend) => {
                 if c.add(secondary_button("Use").min_size(Vec2::new(96.0, 30.0))).on_hover_text("Make this the default model").clicked() {
                     action = Some(ModelsAction::SetDefaultModel { backend, model_id: spec.id.to_string() });
@@ -313,7 +354,7 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
             None => marker(&mut c, "Installed", GREEN),
         }
         if !spec.is_required()
-            && components::icon_button(&mut tr, 30.0, true, crate::paint::paint_trash).on_hover_text("Delete from this PC").clicked()
+            && components::icon_button(&mut tr, 30.0, true, &format!("Delete {}", display_name(spec)), crate::paint::paint_trash).on_hover_text("Delete from this PC").clicked()
         {
             tr.data_mut(|d| d.insert_temp(confirm_id, true));
         }
@@ -325,12 +366,12 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
             action = Some(ModelsAction::ChooseModel(spec.id));
         }
     } else {
-        let verb = if failed.is_some() { "Try again" } else { "Download" };
+        let verb = if failed.is_some() { "Try Again" } else { "Download" };
         let mut hint = format!("{verb}: {} ({})", display_name(spec), format_size(spec.size_mb));
         if spec.id == NVIDIA_PACK_ID {
             hint.push_str(&format!(
-                "\nGets ONNX Runtime's CUDA provider from GitHub and cuBLAS and cuDNN from NVIDIA, {} MB on disk.\nNVIDIA's license: {}",
-                gpu_pack::INSTALLED_MB,
+                "\nComes from GitHub and from NVIDIA, {} on disk.\nNVIDIA's license: {}",
+                format_size(gpu_pack::INSTALLED_MB),
                 gpu_pack::NVIDIA_LICENSE_URL
             ));
         }
@@ -345,14 +386,14 @@ fn model_row(ui: &mut Ui, spec: &ModelSpec, cx: &RowContext) -> Option<ModelsAct
 fn download_button(ui: &mut Ui, label: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
     let (fill, border, color) = if response.hovered() || response.has_focus() {
-        (theme::PRIMARY_BG, theme::PRIMARY_BORDER, Color32::WHITE)
+        (theme::primary_bg(), theme::primary_border(), Color32::WHITE)
     } else {
         (theme::CONTROL, theme::CONTROL_BORDER, INK)
     };
     ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
     crate::paint::paint_download(ui.painter(), rect.center(), 14.0, color);
     // An icon has no text, so name it for screen readers.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -380,7 +421,7 @@ fn download_progress(ui: &mut Ui, prog: &DownloadProgress) {
     ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
         ui.set_min_size(size);
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.add(egui::ProgressBar::new(frac).desired_width(CONTROL_W).desired_height(5.0).fill(PURPLE));
+        ui.add(egui::ProgressBar::new(frac).desired_width(CONTROL_W).desired_height(5.0).fill(accent()));
         ui.add(egui::Label::new(RichText::new(progress_text(prog)).size(11.5).color(MUTED)).truncate());
     });
 }
@@ -441,10 +482,12 @@ fn company_line(ui: &mut Ui, provider: Provider, rest: impl FnOnce(&mut Ui)) {
 
 /// The word "Details", which shows or hides the text after it. The row keeps its height.
 fn details(ui: &mut Ui, key: &str, text: &str) {
-    let id = egui::Id::new(("model_details", key));
+    let id = egui::Id::unique(("model_details", key));
     let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    let word = egui::Label::new(RichText::new("Details").size(12.5).color(PURPLE)).selectable(false).sense(egui::Sense::click());
-    if ui.add(word).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    let word = egui::Label::new(RichText::new("Details").size(12.5).color(accent())).selectable(false).sense(egui::Sense::click());
+    let word = ui.add(word).on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::focus::chosen(&word, egui::Role::Button, open, "Details");
+    if word.clicked() {
         ui.data_mut(|d| d.insert_temp(id, !open));
     }
     if open {
@@ -458,7 +501,7 @@ fn notice(spec: &ModelSpec, nvidia: NvidiaStatus) -> Option<(String, Color32)> {
         return None;
     }
     if gpu_pack::is_removal_pending() {
-        return Some(("In use now. Deleted the next time Verbatim starts.".into(), MUTED));
+        return Some((format!("In use now. Deleted the next time {} starts.", crate::spec::app_name()), MUTED));
     }
     match nvidia {
         _ if gpu_pack::is_active() => None,
@@ -468,7 +511,7 @@ fn notice(spec: &ModelSpec, nvidia: NvidiaStatus) -> Option<(String, Color32)> {
     }
 }
 
-fn detail_line(spec: &ModelSpec, nvidia: NvidiaStatus) -> String {
+pub(super) fn detail_line(spec: &ModelSpec, nvidia: NvidiaStatus) -> String {
     let text = match spec.id {
         RECOMMENDED_ASR_ID => "English. The fastest and most accurate model here.",
         "whisper-large-v3-turbo" => "99 languages. Near Large v3 accuracy at several times the speed.",
@@ -480,9 +523,9 @@ fn detail_line(spec: &ModelSpec, nvidia: NvidiaStatus) -> String {
         FFMPEG_ID => "Opens video and more audio formats.",
         NVIDIA_PACK_ID => match nvidia {
             NvidiaStatus::Found(gpu) if !gpu_pack::is_active() => {
-                return format!("For your {}. Speeds up Parakeet and speakers.", gpu.name.trim_start_matches("NVIDIA "));
+                return format!("For your {}. Speeds up Parakeet and Speaker Identification.", gpu.name.trim_start_matches("NVIDIA "));
             }
-            _ => "Parakeet and speaker detection run on CUDA.",
+            _ => "Parakeet and Speaker Identification run on your NVIDIA card.",
         },
         _ => return format!("{}. {}", spec.languages, spec.speed_hint),
     };
@@ -498,7 +541,7 @@ fn installed_mb(spec: &ModelSpec) -> u64 {
     }
 }
 
-fn format_size(mb: u64) -> String {
+pub(super) fn format_size(mb: u64) -> String {
     if mb >= 1024 {
         format!("{:.1} GB", mb as f64 / 1024.0)
     } else {

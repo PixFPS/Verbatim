@@ -3,6 +3,7 @@
 /apps/*/target/
 /dist/
 /apps/*/dist/
+/.cargo/local.toml
 **/*.rs.bk
 *.exe
 *.pdb
@@ -60,6 +61,7 @@ Thumbs.db
 *.srt
 *.vtt
 *.txt
+!publish/split/*/commit-message.txt
 *.csv
 *.docx
 *.aac
@@ -86,4 +88,3 @@ Thumbs.db
 !/apps/verbatim/docs/screenshots/*.png
 !/apps/verbatim/docs/logo.png
 !/apps/verbatim/assets/logos/*.png
-!/crates/speech-core/src/common_words.txt

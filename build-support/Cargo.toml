@@ -1,0 +1,11 @@
+[package]
+name = "verbatim-build"
+version = "0.1.0"
+edition = "2021"
+license = "0BSD"
+publish = false
+description = "Build script helpers and the shared installer part, for Verbatim and apps built on it"
+
+[lib]
+path = "windows.rs"
+doctest = false
