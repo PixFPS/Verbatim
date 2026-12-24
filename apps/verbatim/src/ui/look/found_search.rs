@@ -2,6 +2,7 @@
 use super::*;
 use crate::project::{Project, TranscriptRow};
 use crate::search::Index;
+use crate::ui::search_view::Hanging;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -225,7 +226,7 @@ fn a_project_nobody_may_open_is_mentioned() {
 fn results_come_before_their_audio() {
     let dir = tempfile::tempdir().unwrap();
     many(dir.path(), 2, 3);
-    let hanging = crate::ui::search_view::HANGING.lock().unwrap();
+    let hanging = Hanging::at(dir.path());
     let mut s = page(dir.path());
     s.wait_for("*lines from 2 project");
     s.step(vec![egui::Event::Text("harbour1".into())], vec![]);
@@ -248,4 +249,45 @@ fn ok_search_says_when_it_cannot_write() {
     std::fs::remove_file(dir.path().join("search")).unwrap();
     s.click_on("Try Again");
     s.wait_for("*lines from 2 project");
+}
+
+/// The audio of a line turns out to be missing while the keyboard is on its play button.
+/// The keyboard stays there with its ring, and the button says what is wrong.
+#[test]
+fn a_play_button_keeps_the_keyboard_when_its_audio_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    many(dir.path(), 2, 3);
+    let hanging = Hanging::at(dir.path());
+    let mut s = page(dir.path());
+    s.wait_for("*lines from 2 project");
+    s.step(vec![egui::Event::Text("harbour1".into())], vec![]);
+    s.wait_for("Open");
+    // To the second line, as the first is where Tab would begin again.
+    let mut plays = 0;
+    for _ in 0..40 {
+        s.press(egui::Key::Tab, egui::Modifiers::NONE);
+        plays += usize::from(s.focused().as_deref() == Some("Play this line"));
+        if plays == 2 { break; }
+    }
+    s.settle();
+    let ring = s.ring().expect("a ring around the play button");
+    assert!(!s.app.search.as_ref().unwrap().audio_known());
+    drop(hanging);
+    let start = Instant::now();
+    while !s.app.search.as_ref().unwrap().audio_known() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+        s.step(vec![], vec![]);
+    }
+    s.settle();
+    assert_eq!(s.focused().as_deref(), Some("Play this line"), "the keyboard lost its place");
+    assert_eq!(s.ring(), Some(ring));
+    s.press(egui::Key::Enter, egui::Modifiers::NONE);
+    s.wait_for("The audio of this line is missing.");
+    assert_eq!(s.focused().as_deref(), Some("Play this line"));
+    // From there it goes on to the same line, and coming back finds no button that does nothing.
+    s.press(egui::Key::Tab, egui::Modifiers::NONE);
+    assert_eq!(s.focused().as_deref(), Some("Open"));
+    s.press(egui::Key::Tab, egui::Modifiers::SHIFT);
+    assert_ne!(s.focused().as_deref(), Some("Play this line"));
 }

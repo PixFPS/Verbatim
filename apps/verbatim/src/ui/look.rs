@@ -179,6 +179,14 @@ fn found(s: &mut Session) {
     searching(s, &[("2026-11-10 Bread Hour, Episode 12", "Ann"), ("2026-10-02 Kitchen notes", "Cleo")]);
     s.step(vec![egui::Event::Text("loaves".into())], vec![]);
     s.wait_for("Open");
+    // Its play buttons are off from then on, as these projects have no audio.
+    let start = std::time::Instant::now();
+    while !s.app.search.as_ref().unwrap().audio_known() {
+        assert!(start.elapsed().as_secs() < 60, "nobody looks for the audio");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.step(vec![], vec![]);
+    }
+    s.settle();
 }
 
 const TEN: [&str; 8] = ["Cleo", "Dan", "Edith", "Femi", "Gwen", "Hugo", "Ines", "Jo"];

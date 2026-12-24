@@ -480,9 +480,34 @@ fn answer(common: &Arc<Common>, ctx: &Context, answers: &mpsc::Sender<Answer>) {
 /// A project, and its tracks to find the audio files of.
 type Tracks = (PathBuf, Vec<String>);
 
-/// Stands for a drive that doesn't answer while a test holds it.
+/// Stands for a drive that doesn't answer for as long as a test keeps this. Only for the
+/// projects in one folder, so the other tests aren't held up.
 #[cfg(test)]
-pub(crate) static HANGING: Mutex<()> = Mutex::new(());
+pub(crate) struct Hanging(PathBuf);
+
+#[cfg(test)]
+static HANGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+impl Hanging {
+    pub(crate) fn at(dir: &Path) -> Self {
+        lock(&HANGING).push(dir.into());
+        Self(dir.into())
+    }
+
+    fn wait(project: &Path) {
+        while lock(&HANGING).iter().any(|dir| project.starts_with(dir)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Hanging {
+    fn drop(&mut self) {
+        lock(&HANGING).retain(|dir| *dir != self.0);
+    }
+}
 
 /// Looks for the audio of the newest results on one drive.
 fn look_for_audio(common: &Common, index: &Index, ctx: &Context, orders: &mpsc::Receiver<Vec<Tracks>>, answers: &mpsc::Sender<Answer>) {
@@ -497,7 +522,7 @@ fn look_for_audio(common: &Common, index: &Index, ctx: &Context, orders: &mpsc::
                 break;
             }
             #[cfg(test)]
-            drop(lock(&HANGING));
+            Hanging::wait(&project);
             let mut p = Project::new_empty(String::new());
             p.path = Some(project.clone());
             p.audio_sources = index.audio_sources(&project).unwrap_or_default().into_iter().collect();
@@ -530,6 +555,12 @@ impl Search {
         while self.common.index.get().is_some() && !self.reader.is_finished() && began.elapsed() < LAST_WAIT {
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Every line shown has been looked for its audio.
+    #[cfg(test)]
+    pub(crate) fn audio_known(&self) -> bool {
+        self.hits().iter().all(|h| self.audio(h).is_some())
     }
 
     #[cfg(test)]
@@ -992,10 +1023,19 @@ fn line(ui: &mut Ui, n: usize, hit: &Hit, look: Look) -> (Response, Option<Do>) 
         ui.set_width(width - 24.);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            ui.add_enabled_ui(look.audio, |ui| {
+            ui.scope(|ui| {
+                // The answer about the audio can come while the keyboard is on the button. Turned
+                // off, it would lose the keyboard, and Tab would begin again at the top.
+                let reached = ui.memory(|m| m.has_focus(ui.next_auto_id()));
+                if !look.audio && reached {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                } else if !look.audio {
+                    ui.disable();
+                }
                 let icon = if look.playing { paint::paint_stop } else { paint::paint_play };
-                let hint = if look.playing { "Stop" } else { "Play this line" };
-                if components::icon_button(ui, 30., false, hint, icon).on_hover_text(hint).on_disabled_hover_text("The audio file isn't beside the project").clicked() {
+                let name = if look.playing { "Stop" } else { "Play this line" };
+                let missing = "The audio file isn't beside the project";
+                if components::icon_button(ui, 30., false, name, icon).on_hover_text(if look.audio { name } else { missing }).on_disabled_hover_text(missing).clicked() {
                     act = Some(Do::Play(n));
                 }
             });
