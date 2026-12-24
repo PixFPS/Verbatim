@@ -62,7 +62,7 @@ Use **Mic Track** to label one checked track with your name. Unchecking that tra
 
 **Known Voices** remembers a named speaker from the open project. Nobody is remembered by itself. From version 0.2.1 on, after each transcription with **Identify Speakers** on, Verbatim compares the new voices with the remembered ones. A clear match gets the name, and **Review** marks it as recognized, with **Undo** beside it. If it isn't sure, it only offers **Use Name**. You can turn this off in **Settings**. For older projects, use **Suggest Names** in **Known Voices**. This needs Speaker Identification from **Models**. It only names voices: if two people were taken for one, use **Count** in **Review**.
 
-Voiceprints are personal data, so ask people first. They are made and compared on this PC and never sent anywhere. If a voice was learned with an earlier speaker model, it can't be compared anymore, and **Learn Again** takes a new voiceprint.
+Voiceprints are made and compared on this PC and never sent anywhere. If a voice was learned with an earlier speaker model, it can't be compared anymore, and **Learn Again** takes a new voiceprint.
 
 Forgetting someone also deletes the voiceprints kept for regrouping in projects where that person may be heard. Whoever was forgotten only comes back when you choose **Remember Voice** again. For that, a salted hash of the name is kept, but not the name. If one is in use or its drive is out of reach, the page says so, and Verbatim deletes it later. Apps built on Verbatim use the same list, so someone learned in one is known in all, and forgotten in all.
 

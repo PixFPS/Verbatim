@@ -132,7 +132,7 @@ fn nothing_moves_when_something_arrives_late() {
             if page == "voices-ten" {
                 // The notes at the bottom may push each other, but never the list or the header.
                 found.retain(|w| !w.contains("\"Stop Trying\""));
-                let (header, list) = (s.find("*Ask people before you add them."), s.find("In This Project"));
+                let (header, list) = (s.find("*only used to recognize people."), s.find("In This Project"));
                 assert!(header.y + 20.0 < list.y, "{what}: the list lies over the header");
             }
             wrong.lock().extend(found.into_iter().filter(|_| !what.is_empty()).map(|w| format!("{page} {size}: {what}: {w}")));

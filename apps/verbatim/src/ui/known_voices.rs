@@ -465,7 +465,7 @@ impl KnownVoices {
         let idle = !self.busy() && !host.app_busy && self.unread.is_none();
         let usable = |p: &&Project| !p.rows.is_empty() && p.path.is_some();
         let unnamed = host.project.as_deref().filter(usable).is_some_and(|p| p.rows.iter().any(|r| p.is_unnamed(r.speaker)));
-        let subtitle = "Remembered voices stay on this PC and are only used to recognize people. Ask people before you add them.";
+        let subtitle = "Remembered voices stay on this PC and are only used to recognize people.";
         components::page_header(ui, "Known Voices", Some(subtitle), |ui| {
             if self.job.is_some() {
                 if ui.add(secondary_button("Stop").min_size(vec2(132., 34.))).clicked() {
