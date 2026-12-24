@@ -129,8 +129,12 @@ fn another_app_has_its_own_identity_and_pages() {
     assert_eq!(shared.models_dir(), std::path::PathBuf::from("shared-models"));
 
     let dir = tempfile::tempdir().unwrap();
-    std::env::set_var(app.data_dir_env, dir.path());
     std::env::set_var(VERBATIM.data_dir_env, dir.path());
+    assert_eq!(app.word_packs_dir(), dir.path().join("wordpacks"), "one list of word packs for every app");
+    let own = tempfile::tempdir().unwrap();
+    std::env::set_var(app.data_dir_env, own.path());
+    assert_eq!(app.word_packs_dir(), own.path().join("wordpacks"), "a test copy keeps its own");
+    std::env::set_var(app.data_dir_env, dir.path());
     assert_ne!(app.url_import_dir(), VERBATIM.url_import_dir());
     assert_eq!(shared.models_dir(), dir.path().join("models"), "a test copy never uses the shared models");
     assert!(app.mutex_name().len() > "Local\\Studio.SingleInstance".len());

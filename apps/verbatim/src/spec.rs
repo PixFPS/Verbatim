@@ -183,6 +183,11 @@ impl AppSpec {
         self.data_dir_override().unwrap_or_else(|| VERBATIM.data_dir())
     }
 
+    /// The word pack files, one list for all apps built on this crate. Not created here.
+    pub fn word_packs_dir(&self) -> PathBuf {
+        self.shared_data_dir().join("wordpacks")
+    }
+
     pub fn models_dir(&self) -> PathBuf {
         match (self.data_dir_override(), self.shared_models_dir) {
             (None, Some(shared)) => shared(),

@@ -1,6 +1,5 @@
-//! The word pack files in Verbatim's data folder. Each pack is one JSON file, so
-//! packs can be made in any editor and shared.
-use crate::models::app_data_dir;
+//! The word pack files in Verbatim's data folder, which all apps built on this crate use. Each
+//! pack is one JSON file, so packs can be made in any editor and shared.
 use anyhow::{Context, Result};
 use speech_core::wordpacks::{Vocabulary, WordPack};
 use std::path::{Path, PathBuf};
@@ -42,7 +41,7 @@ impl PackFile {
 }
 
 pub fn packs_dir() -> PathBuf {
-    let dir = app_data_dir().join("wordpacks");
+    let dir = crate::spec::spec().word_packs_dir();
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
