@@ -82,6 +82,10 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 | --- | --- |
 | ![New Project](apps/verbatim/docs/screenshots/add-audio.png) | ![Settings](apps/verbatim/docs/screenshots/settings.png) |
 
+| Search | Known Voices |
+| --- | --- |
+| ![Search results for one word, with the lines before and after](apps/verbatim/docs/screenshots/search.png) | ![Known Voices suggesting a name for an unnamed speaker](apps/verbatim/docs/screenshots/known-voices.png) |
+
 <sub>The projects, speakers and recordings shown are made up.</sub>
 
 ## Word packs
