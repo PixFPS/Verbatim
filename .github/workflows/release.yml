@@ -81,4 +81,8 @@ jobs:
       - name: Publish only checked files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Verbatim-Setup-*-x64.exe Verbatim.exe DirectML.dll SHA256SUMS
+        # A tag like v0.2.1-beta.1 is a test version: Verbatim only offers the latest finished release.
+        run: |
+          kind=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then kind=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${kind[@]}" Verbatim-Setup-*-x64.exe Verbatim.exe DirectML.dll SHA256SUMS

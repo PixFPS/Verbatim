@@ -200,9 +200,59 @@ fn know(s: &mut Session, names: &[&str]) {
         names.iter().for_each(|name| v.learn((*name).into(), vec![1.0, 0.0]));
     }).unwrap();
     if let Some(p) = &s.app.workbench.project {
-        k.found = Some((known_voices::origin(p), vec![crate::voices::Suggestion { speaker: 2, name: names[0].into(), score: 0.82 }]));
+        k.found = Some((known_voices::origin(p), vec![crate::voices::Suggestion { speaker: 2, name: names[0].into(), score: 0.82, clear: false }]));
     }
     s.settle();
+}
+
+/// As after a transcription: Bo was recognized and named, and the voice without a name could be
+/// this person.
+fn recognized(s: &mut Session, maybe: &str) {
+    know(s, &[maybe]);
+    s.app.known_voices.found = None;
+    let p = s.app.workbench.project.as_mut().unwrap();
+    for (voice, name, before) in [(1, "Bo", "Track 2 · Voice 1"), (2, maybe, "")] {
+        let id = p.names.id(voice).unwrap().to_string();
+        p.recognized.insert(id, crate::project::Recognized { name: name.into(), before: before.into() });
+    }
+    s.settle();
+}
+
+#[test]
+fn a_recognized_name_can_be_taken_back_and_used_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), vec2(1380.0, 840.0), 1.0, ActiveTab::Review, true);
+    recognized(&mut s, "Cleo");
+    let names = |s: &Session| s.app.workbench.project.as_ref().unwrap().names.to_vec();
+    // The name is only in its box, so the note says whose voice it could be.
+    assert_eq!((s.all("Recognized by voice").len(), s.all("Sounds like Cleo").len()), (1, 1));
+    // The other Undo is the one for edits, below the transcript.
+    let place = s.all("Undo")[0];
+    let boxes = s.places("Use Name");
+    s.click(place);
+    s.settle();
+    assert_eq!(names(&s), ["Ann", "Track 2 · Voice 1", "", "ann"]);
+    assert_eq!(s.places("Use Name")[1..], boxes[..], "nothing below moves");
+    // The same place takes that back.
+    let again = s.all("Use Name")[0];
+    s.click(again);
+    s.settle();
+    assert_eq!(names(&s), ["Ann", "Bo", "", "ann"]);
+    s.click_on("Use Name");
+    s.settle();
+    assert_eq!(names(&s), ["Ann", "Bo", "Cleo", "ann"]);
+    assert_eq!(s.all("Recognized by voice").len(), 2);
+
+    // Who is forgotten is never offered again. The name in the transcript stays.
+    let ctx = s.context().clone();
+    s.app.known_voices.forget("Bo", &ctx).unwrap();
+    s.settle();
+    assert_eq!(names(&s)[1], "Bo");
+    let undo = s.all("Undo")[0];
+    s.click(undo);
+    s.settle();
+    assert_eq!(names(&s)[1], "Track 2 · Voice 1");
+    assert!(s.all("Sounds like Bo").is_empty() && s.all("Use Name").is_empty());
 }
 
 fn watch_lost(s: &mut Session) {
@@ -299,6 +349,7 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
             s.wait_for("Open");
         }),
         ("review", Review, true, nothing),
+        ("review-recognized", Review, true, |s| recognized(s, "Cleo")),
         ("review-scrolled", Review, true, |s| s.scroll(pos2(800.0, 400.0), 12.0)),
         ("review-hover", Review, true, |s| s.point_at(pos2(800.0, 400.0))),
         ("review-edit", Review, true, |s| {

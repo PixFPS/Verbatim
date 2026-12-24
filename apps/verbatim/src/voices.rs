@@ -1,11 +1,12 @@
 //! Known voices: recognizing someone from one project in the next.
 //!
 //! A voiceprint is made from the lines of one speaker in a project and stays on this PC, in
-//! [`crate::AppSpec::shared_data_dir`]. All apps built on this crate use the same list. Matches are
-//! only ever suggestions.
+//! [`crate::AppSpec::shared_data_dir`]. All apps built on this crate use the same list. After a
+//! transcription, a voice that clearly is someone known gets the name, and Review marks it. Any
+//! other match is only a suggestion.
 use crate::job::Progress;
 use crate::own_file;
-use crate::project::{Project, Speech};
+use crate::project::{Project, Recognized, Speech};
 use crate::spec::app_name;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -173,6 +174,14 @@ pub fn same_name(a: &str, b: &str) -> bool {
 
 /// How alike two voices must be, from 0 to 1, before a name is suggested.
 pub const MATCH: f32 = 0.55;
+/// How alike they must be before the app uses the name by itself, and how much more alike than
+/// the next person it knows. A wrong name is worse than none. Measured with 26 readers of
+/// LibriSpeech: nobody was taken for someone else (0.58 at most), and 121 of 123 samples of 10
+/// seconds got their name. With a lot of noise only one in four did.
+const CLEAR: f32 = 0.65;
+const APART: f32 = 0.15;
+/// Seconds of speech that takes.
+const CLEAR_SPEECH: usize = 3;
 const RATE: usize = 16_000;
 
 /// Turns a stretch of 16 kHz speech into a voiceprint.
@@ -183,7 +192,12 @@ pub struct Suggestion {
     pub speaker: usize,
     pub name: String,
     pub score: f32,
+    /// It surely is this person.
+    pub clear: bool,
 }
+
+/// The file with everyone known, in a data folder.
+pub const FILE: &str = "voices.json";
 
 /// Nobody is known yet when there is no file. One that can't be read is an error.
 pub fn load(path: &Path) -> Result<Voices> {
@@ -266,8 +280,10 @@ pub fn suggest(p: &Project, voices: &Voices, embed: Embed, progress: Option<&Pro
         .partition(|(name, _)| voices.models.get(name).is_some_and(|model| model != VOICE_MODEL));
     // The others are compared if the size fits.
     let mut size = None;
-    let named = |i: usize| p.names.get(i).is_some_and(|n| !n.trim().is_empty());
-    let mut speakers: Vec<_> = p.rows.iter().map(|r| r.speaker).filter(|&i| !named(i)).collect();
+    // Also people who have their name in this project already: a voice most like theirs is
+    // surely nobody else's.
+    let everyone: Vec<_> = voices.iter().filter(|(name, _)| voices.models.get(*name).is_none_or(|model| model == VOICE_MODEL)).collect();
+    let mut speakers: Vec<_> = p.rows.iter().map(|r| r.speaker).filter(|&i| p.is_unnamed(i)).collect();
     speakers.sort_unstable();
     speakers.dedup();
     let mut audio = Audio::new(p);
@@ -278,13 +294,14 @@ pub fn suggest(p: &Project, voices: &Voices, embed: Embed, progress: Option<&Pro
         if let Some(tell) = progress {
             tell(format!("Listening to voice {} of {}", n + 1, speakers.len()), Some(n as f32 / speakers.len() as f32))?;
         }
-        match audio.sample(speaker, 10.).and_then(|s| embed(&s)) {
-            Ok(voice) => {
+        match audio.sample(speaker, 10.).and_then(|s| Ok((embed(&s)?, s.len() >= CLEAR_SPEECH * RATE))) {
+            Ok((voice, enough)) => {
                 heard += 1;
                 size = Some(voice.len());
                 matches.extend(free.iter().filter_map(|known| {
                     let (name, score) = best_match([known], &voice, MATCH)?;
-                    Some(Suggestion { speaker, name: name.into(), score })
+                    let next = best_match(everyone.iter().filter(|(other, _)| *other != name).copied(), &voice, -1.).map_or(-1., |(_, score)| score);
+                    Some(Suggestion { speaker, name: name.into(), score, clear: enough && score >= CLEAR && score - next >= APART })
                 }));
             }
             // A voice with too little speech is normal. Nothing readable at all is not.
@@ -316,6 +333,31 @@ pub fn suggest(p: &Project, voices: &Voices, embed: Embed, progress: Option<&Pro
     }
     out.sort_by_key(|m| m.speaker);
     Ok(out)
+}
+
+/// Notes in a project that was just transcribed whom the app knows, and names those who are clear.
+/// Returns how many.
+pub fn name_known(p: &mut Project, threads: usize, gpu: bool, progress: &Progress) -> Result<usize> {
+    let voices = load(&crate::spec::spec().shared_data_dir().join(FILE))?;
+    if voices.is_empty() {
+        return Ok(0);
+    }
+    let found = suggest(p, &voices, &mut encoder(threads, gpu)?, Some(progress))?;
+    Ok(note(p, found))
+}
+
+fn note(p: &mut Project, found: Vec<Suggestion>) -> usize {
+    let mut named = 0;
+    for Suggestion { speaker, name, clear, .. } in found {
+        let Some(id) = p.names.id(speaker).map(String::from) else { continue };
+        let before = p.names[speaker].trim().to_string();
+        if clear {
+            p.names[speaker].clone_from(&name);
+            named += 1;
+        }
+        p.recognized.insert(id, Recognized { name, before });
+    }
+    named
 }
 
 #[cfg(test)]
@@ -363,6 +405,7 @@ mod tests {
         assert_eq!(found.iter().map(|m| (m.speaker, m.name.as_str())).collect::<Vec<_>>(), [(1, "Bo")]);
         assert!(found[0].score > 0.99);
         assert_eq!(p.names, ["Ana", "", "", ""]);
+        assert!(found[0].clear);
         assert!(enroll(&p, 3, &mut fake).is_err(), "0.1 s is not enough to know a voice");
         let file = dir.path().join("voices.json");
         assert!(load(&file).unwrap().is_empty());
@@ -398,6 +441,38 @@ mod tests {
         assert_eq!(suggest(&p, &voices, &mut fake, None).unwrap().len(), 1);
         fs::write(&file, r#"{"version":3,"voices":{}}"#).unwrap();
         assert!(load(&file).is_err(), "nothing overwrites a newer file");
+    }
+
+    #[test]
+    fn only_a_clear_match_is_named_and_the_old_name_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        p.names[1] = "Track 2 · Voice 1".into();
+        p.names[2] = "Track 2 · Voice 2".into();
+        let at = |degrees: f32| vec![degrees.to_radians().cos(), degrees.to_radians().sin()];
+        // Speaker 1 sounds like 45 degrees, speaker 2 like 90.
+        let clear = |p: &Project, voices: &[(&str, f32)]| -> Vec<(usize, String, bool)> {
+            let voices = Voices { prints: voices.iter().map(|(n, d)| (n.to_string(), at(*d))).collect(), ..Default::default() };
+            suggest(p, &voices, &mut fake, None).unwrap().into_iter().map(|m| (m.speaker, m.name, m.clear)).collect()
+        };
+        assert_eq!(clear(&p, &[("Bo", 45.), ("Cy", 100.)]), [(1, "Bo".into(), true), (2, "Cy".into(), true)]);
+        assert_eq!(clear(&p, &[("Bo", 45.), ("Cy", 35.)]), [(1, "Bo".into(), false), (2, "Cy".into(), false)], "two people who sound alike");
+        assert_eq!(clear(&p, &[("Bo", 95.)]), [(2, "Bo".into(), true)]);
+        assert_eq!(clear(&p, &[("Bo", 95.), ("Ana", 90.)]), [(2, "Bo".into(), false)], "it is more like Ana, who is on another track");
+        assert_eq!(clear(&p, &[("Bo", -8.)]), [(1, "Bo".into(), false)], "alike, but not enough");
+        p.rows[1].end = 2.;
+        assert_eq!(clear(&p, &[("Bo", 45.)])[0], (1, "Bo".into(), false), "too little speech to be sure");
+
+        let found = |speaker, name: &str, clear| Suggestion { speaker, name: name.into(), score: 0.9, clear };
+        assert_eq!(note(&mut p, vec![found(1, "Bo", true), found(2, "Cy", false)]), 1);
+        assert_eq!(p.names, ["Ana", "Bo", "Track 2 · Voice 2", ""]);
+        p.save().unwrap();
+        let mut p = Project::load(p.path.as_ref().unwrap()).unwrap();
+        let who = |p: &Project, voice| p.recognized_in(voice).map(|r| (r.name.clone(), r.before.clone()));
+        assert_eq!(who(&p, 1), Some(("Bo".into(), "Track 2 · Voice 1".into())));
+        assert_eq!((who(&p, 0), who(&p, 2).unwrap().0), (None, "Cy".to_string()));
+        p.names[1] = "Bob".into();
+        assert_eq!(who(&p, 1), None, "someone knows better");
     }
 
     #[test]

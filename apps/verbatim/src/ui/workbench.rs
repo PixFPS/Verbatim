@@ -85,7 +85,7 @@ pub struct WorkbenchState {
     /// The line to put the keyboard on once it is drawn.
     focus_line: Option<usize>,
     focus_after_edit: bool,
-    /// What a voice takes in the list: without and with a note about a double name.
+    /// What a voice takes in the list: without and with a note.
     voice_heights: [f32; 2],
     /// The names as they were, and for each one an earlier voice with the same name.
     doubles: (Vec<String>, Vec<Option<usize>>),
@@ -145,6 +145,29 @@ impl Default for WorkbenchState {
             redo_stack: Vec::new(),
         }
     }
+}
+
+/// What the list of speakers says below a voice.
+enum VoiceNote {
+    /// An earlier voice has the same name.
+    Double(usize),
+    /// The app recognized the voice and named it. It was called this before.
+    Named(String),
+    /// It could be this known person.
+    Maybe(String),
+}
+
+fn voice_note(p: &Project, voice: usize, double: Option<usize>, known: &dyn Fn(&str) -> bool) -> Option<VoiceNote> {
+    if let Some(into) = double {
+        return Some(VoiceNote::Double(into));
+    }
+    let found = p.recognized_in(voice)?;
+    if p.names[voice].trim() == found.name {
+        return Some(VoiceNote::Named(found.before.clone()));
+    }
+    // Not someone who was forgotten since, or who is another voice here.
+    let free = known(&found.name) && !p.names.iter().any(|n| crate::voices::same_name(n, &found.name));
+    free.then(|| VoiceNote::Maybe(found.name.clone()))
 }
 
 /// How much room a line of the transcript needs, so only the lines on screen have to be
@@ -994,18 +1017,19 @@ impl WorkbenchState {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui, player: &mut AudioPlayer) -> WorkbenchAction {
+    /// `known` says whether Known Voices has someone of this name.
+    pub fn show(&mut self, ui: &mut Ui, player: &mut AudioPlayer, known: &dyn Fn(&str) -> bool) -> WorkbenchAction {
         self.number_lines();
         self.follow_player(player);
         self.in_review = true;
-        let action = self.show_review(ui, player);
+        let action = self.show_review(ui, player, known);
         self.in_review = false;
         self.follow_player(player);
         self.save_when_due(ui.ctx());
         action
     }
 
-    fn show_review(&mut self, ui: &mut Ui, player: &mut AudioPlayer) -> WorkbenchAction {
+    fn show_review(&mut self, ui: &mut Ui, player: &mut AudioPlayer, known: &dyn Fn(&str) -> bool) -> WorkbenchAction {
         let mut action = WorkbenchAction::None;
 
         // Keyboard shortcuts when not editing text
@@ -1119,7 +1143,7 @@ impl WorkbenchState {
                         }
                         ui.set_min_height(pane_h - 34.0);
                         ui.set_max_height(pane_h - 34.0);
-                        if let Some(a) = self.show_speakers_pane(ui, player) {
+                        if let Some(a) = self.show_speakers_pane(ui, player, known) {
                             action = a;
                         }
                     });
@@ -1172,6 +1196,7 @@ impl WorkbenchState {
         &mut self,
         ui: &mut Ui,
         player: &mut AudioPlayer,
+        known: &dyn Fn(&str) -> bool,
     ) -> Option<WorkbenchAction> {
         let mut out_action = None;
         let (named, total) = {
@@ -1220,6 +1245,7 @@ impl WorkbenchState {
         let mut trigger_filter_only: Option<usize> = None;
         let mut trigger_next_after: Option<usize> = None;
         let mut trigger_merge_dup: Option<(usize, usize)> = None;
+        let mut trigger_name: Option<(usize, String)> = None;
         let mut changed_name = false;
 
         // Precompute duplicate speaker names (matches first earlier speaker with identical trimmed lowercase name)
@@ -1254,14 +1280,15 @@ impl WorkbenchState {
                 let row_inner_w = (ui.available_width() - 16.0).max(240.0);
                 let n = self.project.as_ref().map(|p| p.names.len()).unwrap_or(0);
                 let heights = self.voice_heights;
-                let has_double: Vec<bool> = self.doubles.1.iter().map(Option::is_some).collect();
+                let mut notes: Vec<Option<VoiceNote>> = self.project.as_ref().map(|p| (0..n).map(|i| voice_note(p, i, self.doubles.1.get(i).copied().flatten(), known)).collect()).unwrap_or_default();
+                let has_note: Vec<bool> = notes.iter().map(Option::is_some).collect();
                 let typing = self.focus_speaker_input.or(self.typing_name.take());
-                components::rows_in_sight(ui, n, |i| heights[has_double.get(i).copied().unwrap_or(false) as usize], typing, |ui, i| {
+                components::rows_in_sight(ui, n, |i| heights[has_note[i] as usize], typing, |ui, i| {
                     let top = ui.cursor().top();
                     let is_active = self.active_speaker == i;
                     let col = speaker_color(i);
                     let line_count = self.sample_picks.get(i).map(|v| v.len()).unwrap_or(0);
-                    let dup_target = self.doubles.1.get(i).copied().flatten();
+                    let note = notes[i].take();
 
                     let row_frame = egui::Frame::new()
                         .fill(if is_active {
@@ -1300,7 +1327,7 @@ impl WorkbenchState {
                                 }
                                 let name_val = &mut self.project.as_mut().unwrap().names[i];
                                 let resp = ui.scope(|ui| {
-                                    if dup_target.is_some() {
+                                    if matches!(note, Some(VoiceNote::Double(_))) {
                                         ui.visuals_mut().widgets.inactive.bg_stroke =
                                             Stroke::new(1.0_f32, theme::WARN_BORDER);
                                     }
@@ -1367,39 +1394,28 @@ impl WorkbenchState {
                                 }
                             });
 
-                            // Clean 12px inline duplicate hint + purple Merge action (no stray trailing dot!)
-                            if let Some(target_idx) = dup_target {
+                            // A calm note with one thing to do about it.
+                            if let Some(note) = &note {
+                                let (dot, text, link, tip) = match note {
+                                    VoiceNote::Double(into) => (YELLOW, format!("Sounds like {:02}", into + 1), "Merge", format!("Merge all lines from {:02} into {:02}", i + 1, into + 1)),
+                                    VoiceNote::Named(before) => (GREEN, "Recognized by voice".into(), "Undo", if before.is_empty() { "Take the name away again".into() } else { format!("Call this voice {before} again") }),
+                                    VoiceNote::Maybe(name) => (YELLOW, format!("Sounds like {name}"), "Use Name", format!("Call this voice {name}")),
+                                };
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
                                     ui.add_space(25.0);
-                                    let (dot_r, _) = ui.allocate_exact_size(
-                                        Vec2::splat(8.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(dot_r.center(), 3.0, YELLOW);
-                                    ui.label(
-                                        RichText::new(format!("Sounds like {:02} ·", target_idx + 1))
-                                            .size(11.5)
-                                            .color(theme::INK_3),
-                                    );
-                                    let link = egui::Button::new(
-                                        RichText::new("Merge")
-                                            .size(11.5)
-                                            .color(accent()),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .min_size(Vec2::new(0.0, 18.0));
-                                    if ui
-                                        .add(link)
-                                        .on_hover_text(format!(
-                                            "Merge all lines from {:02} into {:02}",
-                                            i + 1,
-                                            target_idx + 1
-                                        ))
-                                        .clicked()
-                                    {
-                                        trigger_merge_dup = Some((i, target_idx));
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 3.0, dot);
+                                    crate::ui::page::name(ui, RichText::new(text).size(11.5).color(theme::INK_3), 76.0);
+                                    let link = egui::Button::new(RichText::new(link).size(11.5).color(accent()))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(Vec2::new(0.0, 18.0));
+                                    if ui.add(link).on_hover_text(tip).clicked() {
+                                        match note {
+                                            VoiceNote::Double(into) => trigger_merge_dup = Some((i, *into)),
+                                            VoiceNote::Named(name) | VoiceNote::Maybe(name) => trigger_name = Some((i, name.clone())),
+                                        }
                                     }
                                 });
                             }
@@ -1416,7 +1432,7 @@ impl WorkbenchState {
                         ui.painter().rect_filled(bar, 1.5, accent());
                     }
                     ui.add_space(4.0);
-                    self.voice_heights[dup_target.is_some() as usize] = ui.cursor().top() - top;
+                    self.voice_heights[note.is_some() as usize] = ui.cursor().top() - top;
                 });
             });
 
@@ -1427,6 +1443,13 @@ impl WorkbenchState {
             if let Some(msg) = self.merge_duplicate_speaker(dup_i, target_i) {
                 out_action = Some(WorkbenchAction::StatusMessage(msg));
             }
+        }
+        if let Some((i, name)) = trigger_name {
+            if let Some(p) = self.project.as_mut() {
+                p.names[i] = name;
+            }
+            self.active_speaker = i;
+            self.save_edit();
         }
         if let Some(i) = trigger_filter_only {
             self.active_speaker = i;
@@ -2400,7 +2423,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player); });
+                egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player, &|_| false); });
             });
             output.textures_delta.clear();
             output
@@ -2463,7 +2486,7 @@ mod tests {
         // Escape selects nothing again.
         let key = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         let _ = ctx.run_ui(egui::RawInput { events: vec![key], ..Default::default() }, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, &mut player); });
+            egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, &mut player, &|_| false); });
         });
         assert_eq!(wb.text_to_copy().1, 2);
     }
@@ -2511,7 +2534,7 @@ mod tests {
 
     fn drawn(ctx: &egui::Context, wb: &mut WorkbenchState, player: &mut AudioPlayer) -> egui::FullOutput {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player); }); });
+        let mut out = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player, &|_| false); }); });
         out.textures_delta.clear();
         out
     }

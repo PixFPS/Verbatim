@@ -13,7 +13,7 @@ pub(super) fn frame(ctx: &egui::Context, wb: &mut WorkbenchState, player: &mut A
         events, ..Default::default()
     };
     let mut out = ctx.run_ui(input, |ui| {
-        egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player); });
+        egui::CentralPanel::default().show(ui, |ui| { wb.show(ui, player, &|_| false); });
     });
     out.textures_delta.clear();
     out.shapes.iter().filter_map(|s| match &s.shape {

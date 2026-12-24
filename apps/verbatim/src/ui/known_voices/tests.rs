@@ -70,7 +70,7 @@ impl Bench {
 }
 
 fn suggestion(speaker: usize, name: &str) -> Suggestion {
-    Suggestion { speaker, name: name.into(), score: 0.8 }
+    Suggestion { speaker, name: name.into(), score: 0.8, clear: false }
 }
 /// The voiceprint kept beside a recording.
 fn cache(folder: &Path, print: [f32; 2]) -> PathBuf {

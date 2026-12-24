@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn a_number_never_stands_before_a_word_that_is_wrong_for_one() {
         // Those with no number in front.
-        let fine = ["{app} projects", "{} stops suggesting", "{} deletes the voiceprint", "a {} voices file", "{other} files need", "{} counts the speakers itself", "Only {name} moves", "{} tries again after", "{} kbps", "[TIMING]", "did not answer within {} seconds", "did nothing for {} seconds"];
+        let fine = ["{app} projects", "{} stops recognizing", "{} deletes the voiceprint", "a {} voices file", "{other} files need", "{} counts the speakers itself", "Only {name} moves", "{} tries again after", "{} kbps", "[TIMING]", "did not answer within {} seconds", "did nothing for {} seconds"];
         let mut found = numbers_with_a_fixed_word(&src());
         found.extend(numbers_with_a_fixed_word(engine_source()));
         found.retain(|line| !fine.iter().any(|f| line.contains(f)));

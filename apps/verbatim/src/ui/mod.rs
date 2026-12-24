@@ -237,7 +237,7 @@ pub enum ActiveTab {
 }
 
 impl From<&'static str> for ActiveTab {
-    /// By the id of an extension's page, or of a built-in one that an extension can place.
+    /// By the id of an extension's page, or of a built-in one that an extension can open.
     fn from(id: &'static str) -> Self {
         match id {
             SEARCH => Self::Search,
@@ -1477,15 +1477,6 @@ impl VerbatimApp {
         self.with_known_voices(|voices, host, _| voices.poll(ctx, host));
     }
 
-    /// What the sidebar shows for a built-in page that an extension can place: name and badge.
-    fn library_row(&self, tab: ActiveTab) -> Option<(&'static str, Option<usize>)> {
-        match tab {
-            ActiveTab::Search => Some(("Search", None)),
-            ActiveTab::KnownVoices => Some(("Known Voices", self.known_voices.badge(self.workbench.project.as_ref()))),
-            _ => None,
-        }
-    }
-
     fn extension_project_opened(&mut self) {
         if self.workbench.project.is_some() {
             self.with_extension(|ext, host| ext.project_opened(host));
@@ -1772,7 +1763,7 @@ impl VerbatimApp {
                     QueueAction::DeleteJob(id) => self.request_job_deletion(&id),
                 }
             }
-            ActiveTab::Review => match self.workbench.show(ui, &mut self.player) {
+            ActiveTab::Review => match self.workbench.show(ui, &mut self.player, &|name| self.known_voices.knows(name)) {
                 WorkbenchAction::None => {}
                 WorkbenchAction::OpenNewRecording => self.open_file_picker_for_new_recording(),
                 WorkbenchAction::OpenProjectDialog => self.open_project_file_dialog(),
@@ -2040,12 +2031,15 @@ impl eframe::App for VerbatimApp {
                 let extra = self
                     .with_extension(|ext, host| (ext.section(), ext.nav_items(host)))
                     .filter(|(_, items)| !items.is_empty());
-                let mut library = LIBRARY.map(NavItem::built_in).to_vec();
-                library.retain(|own| !extra.iter().flat_map(|(_, items)| items).any(|item| item.id == own.id));
-                let mut sections = Vec::from_iter(extra);
-                if !library.is_empty() {
-                    sections.insert(0, ("LIBRARY", library));
-                }
+                let library = vec![
+                    (ActiveTab::Search, "Search", true, None),
+                    (ActiveTab::KnownVoices, "Known Voices", true, self.known_voices.badge(self.workbench.project.as_ref())),
+                    (ActiveTab::WordPacks, "Word Packs", true, None),
+                ];
+                let mut sections = vec![("LIBRARY", library)];
+                sections.extend(extra.map(|(section, items)| {
+                    (section, items.into_iter().map(|NavItem { id, label, enabled, badge }| (ActiveTab::Extension(id), label, enabled, badge)).collect())
+                }));
                 let (section_count, extra_rows) = (sections.len(), sections.iter().map(|(_, items)| items.len()).sum::<usize>());
                 let rows = |ui: &mut egui::Ui, section_gap: f32, heading_gap: f32| {
                     ui.label(
@@ -2092,9 +2086,7 @@ impl eframe::App for VerbatimApp {
                                 .color(theme::INK_3),
                         );
                         ui.add_space(heading_gap);
-                        for NavItem { id, label, enabled, badge } in items {
-                            let tab = ActiveTab::from(id);
-                            let (label, badge) = self.library_row(tab).unwrap_or((label, badge));
+                        for (tab, label, enabled, badge) in items {
                             let row = sidebar_nav_item(ui, tab, label, self.tab == tab, enabled, badge, self.extension.as_deref());
                             if row.clicked() && enabled {
                                 self.tab = tab;
@@ -2111,8 +2103,7 @@ impl eframe::App for VerbatimApp {
                     );
                     ui.add_space(heading_gap);
 
-                    let sys_items: [(ActiveTab, &str, Option<usize>); 3] = [
-                        (ActiveTab::WordPacks, "Word Packs", None),
+                    let sys_items: [(ActiveTab, &str, Option<usize>); 2] = [
                         (ActiveTab::Models, "Models", (dl_cnt > 0).then_some(dl_cnt)),
                         (ActiveTab::Settings, "Settings", None),
                     ];
@@ -2125,11 +2116,11 @@ impl eframe::App for VerbatimApp {
                 };
                 // They may not fit a short window: tighten, then scroll.
                 let room = ui.available_height() - ENGINE_ROW_H - 16.0;
-                let roomy = sidebar_roominess(room, 8 + extra_rows, 2 + section_count);
+                let (roomy, squeeze) = sidebar_roominess(room, 7 + extra_rows, 2 + section_count);
                 let (section_gap, heading_gap) = ((8.0 + 8.0 * roomy).floor(), (4.0 + 2.0 * roomy).floor());
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = (8.0 * roomy).floor();
-                    ui.spacing_mut().interact_size.y = (28.0 + 6.0 * roomy).floor();
+                    ui.spacing_mut().interact_size.y = (28.0 + 6.0 * roomy).floor() - squeeze;
                     egui::ScrollArea::vertical().id_salt("sidebar_rows").max_height(room).show_following(ui, |ui| rows(ui, section_gap, heading_gap));
                 });
 
@@ -2433,18 +2424,17 @@ fn with_folders_of_search(mut places: known_voices::Places, data_dir: &std::path
     Some(places)
 }
 
-/// The built-in pages that an extension can place in its own section.
-const LIBRARY: [&str; 2] = [SEARCH, KNOWN_VOICES];
-
 /// How far a sidebar with this many rows and headings can keep its usual spacing in `room`
-/// points of height: 1 is the usual layout, 0 the tightest (28 px rows, 2 px apart).
-fn sidebar_roominess(room: f32, rows: usize, headings: usize) -> f32 {
+/// points of height: 1 is the usual layout, 0 the tightest (28 px rows, 2 px apart). If a little is
+/// still missing then, also how much lower each row has to be. If more is, the rows scroll.
+fn sidebar_roominess(room: f32, rows: usize, headings: usize) -> (f32, f32) {
     let height = |row: f32, item: f32, section: f32, heading: f32| {
         // Headings are up to 14 px high; all but the first follow a section gap.
         rows as f32 * (row + item + 2.0) + headings as f32 * (14.0 + item + heading) + (headings - 1) as f32 * section
     };
     let (tight, usual) = (height(28.0, 0.0, 8.0, 4.0), height(34.0, 8.0, 16.0, 6.0));
-    ((room - tight) / (usual - tight)).clamp(0.0, 1.0)
+    let missing = ((tight - room) / rows as f32).ceil().max(0.0);
+    (((room - tight) / (usual - tight)).clamp(0.0, 1.0), if missing <= 4.0 { missing } else { 0.0 })
 }
 
 fn sidebar_nav_item(

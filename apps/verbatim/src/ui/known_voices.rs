@@ -1,4 +1,5 @@
-//! People the app can recognize. It suggests names and never applies one itself.
+//! People the app can recognize. This page suggests names and never applies one itself. What
+//! happens after a transcription is in [`voices::name_known`].
 mod forget;
 mod places;
 #[cfg(test)]
@@ -103,7 +104,7 @@ impl KnownVoices {
     /// file, see [`AppSpec::slug`](crate::AppSpec::slug).
     pub fn new(dir: PathBuf, app: String) -> Self {
         let mut k = Self {
-            file: dir.join("voices.json"), places: places::Keeper::new(dir, app), follow: Default::default(), voices: Voices::new(), job: None, naming: None, found: None, forgetting: None, clearing: None,
+            file: dir.join(voices::FILE), places: places::Keeper::new(dir, app), follow: Default::default(), voices: Voices::new(), job: None, naming: None, found: None, forgetting: None, clearing: None,
             left: vec![], knows_left: false, next: (Instant::now(), follow::EVERY), unread: None, error: None, notes: 0.,
         };
         k.read_again();
@@ -148,9 +149,8 @@ impl KnownVoices {
         if found.is_empty() || *at != origin(p) {
             return vec![];
         }
-        let taken = |i: usize| p.names.get(i).is_some_and(|n| !n.trim().is_empty());
         let used = |name: &str| p.names.iter().any(|n| voices::same_name(n, name));
-        found.iter().filter(|m| !taken(m.speaker) && !used(&m.name)).cloned().collect()
+        found.iter().filter(|m| p.is_unnamed(m.speaker) && !used(&m.name)).cloned().collect()
     }
     /// Applies a change only once it is on disk.
     #[doc(hidden)]
@@ -464,8 +464,8 @@ impl KnownVoices {
         let mut find = false;
         let idle = !self.busy() && !host.app_busy && self.unread.is_none();
         let usable = |p: &&Project| !p.rows.is_empty() && p.path.is_some();
-        let unnamed = host.project.as_deref().filter(usable).is_some_and(|p| p.rows.iter().any(|r| p.names.get(r.speaker).is_none_or(|n| n.trim().is_empty())));
-        let subtitle = "Remembered voices stay on this PC and are only used to suggest names. Ask people before you add them.";
+        let unnamed = host.project.as_deref().filter(usable).is_some_and(|p| p.rows.iter().any(|r| p.is_unnamed(r.speaker)));
+        let subtitle = "Remembered voices stay on this PC and are only used to recognize people. Ask people before you add them.";
         components::page_header(ui, "Known Voices", Some(subtitle), |ui| {
             if self.job.is_some() {
                 if ui.add(secondary_button("Stop").min_size(vec2(132., 34.))).clicked() {
@@ -495,7 +495,7 @@ impl KnownVoices {
                 let speakers: BTreeSet<usize> = p.rows.iter().map(|r| r.speaker).collect();
                 let found = self.suggestions(p);
                 for i in speakers {
-                    let name = p.names.get(i).map(|n| n.trim()).unwrap_or_default();
+                    let name = if p.is_unnamed(i) { "" } else { p.names[i].trim() };
                     let known = self.voices.name_like(name);
                     card(ui, |ui| components::own(ui, ("voice here", p.names.id(i)), |ui| {
                         row(
@@ -557,7 +557,7 @@ impl KnownVoices {
         }
         if let Some(name) = self.forgetting.clone() {
             let mut forget = false;
-            let mut close = components::modal_shell(ui.ctx(), "forget_voice", &format!("Forget {name}?"), Some(&format!("{} stops suggesting this name and deletes the voiceprint, also the ones kept beside your projects for regrouping voices. Names, transcripts and recordings stay. To undo it, remember the voice again from a project.", app_name())), 440., |ui| {
+            let mut close = components::modal_shell(ui.ctx(), "forget_voice", &format!("Forget {name}?"), Some(&format!("{} stops recognizing this person and deletes the voiceprint, also the ones kept beside your projects for regrouping voices. Names, transcripts and recordings stay. To undo it, remember the voice again from a project.", app_name())), 440., |ui| {
                 components::modal_footer(ui, |ui| forget = ui.add(theme::danger_button("Forget")).clicked());
             });
             if forget {

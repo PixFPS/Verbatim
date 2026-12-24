@@ -5,7 +5,7 @@ mod common;
 use common::Window;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verbatim::egui::{self, vec2};
-use verbatim::ext::{ActiveTab, KNOWN_VOICES, SEARCH};
+use verbatim::ext::ActiveTab;
 use verbatim::ui::VerbatimApp;
 use verbatim::{AppSpec, Extension, Host, NavItem, VERBATIM};
 
@@ -18,11 +18,7 @@ struct Pages;
 
 impl Extension for Pages {
     fn nav_items(&self, _host: &Host<'_>) -> Vec<NavItem> {
-        let mut items: Vec<_> = PAGES[..SHOWN.load(Ordering::Relaxed)].iter().map(|&id| NavItem { id, label: id, enabled: true, badge: None }).collect();
-        // Two of the app's own pages, which then aren't shown a second time.
-        items.insert(1, NavItem::built_in(KNOWN_VOICES));
-        items.push(NavItem::built_in(SEARCH));
-        items
+        PAGES[..SHOWN.load(Ordering::Relaxed)].iter().map(|&id| NavItem { id, label: id, enabled: true, badge: None }).collect()
     }
 
     fn show(&mut self, _id: &str, _ui: &mut egui::Ui, _host: &mut Host<'_>) {}
@@ -58,7 +54,10 @@ fn every_row_can_be_reached() {
             w.click(label);
             assert_eq!(w.app.tab(), tab, "{label} at {}", w.size);
         }
-        assert!(w.find("LIBRARY").is_none(), "its only page is in the section of the extension");
+        // The app's own pages stay in their section, above those of the extension.
+        let at = |w: &mut Window, row: &str| w.find(row).unwrap().y;
+        let order = ["LIBRARY", "Search", "Known Voices", "Word Packs", "TOOLS", "Page 1", "SYSTEM", "Models"].map(|row| at(w, row));
+        assert!(order.is_sorted(), "{order:?}");
         // Review and Export need a project, but must be in view too.
         assert!(w.find("Review").is_some() && w.find("Export").is_some());
     };

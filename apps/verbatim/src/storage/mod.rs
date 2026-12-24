@@ -209,6 +209,9 @@ pub struct AppSettings {
     pub separation: crate::compute::Separation,
     pub use_vad_by_default: bool,
     pub diarize_by_default: bool,
+    /// After a transcription with speakers, name those that Known Voices clearly recognizes.
+    #[serde(default = "default_true")]
+    pub name_known_voices: bool,
     pub word_timestamps: bool,
     pub playback_speed: f32,
     pub api_profiles: Vec<ApiProfile>,
@@ -252,6 +255,7 @@ impl Default for AppSettings {
             separation: Default::default(),
             use_vad_by_default: true,
             diarize_by_default: false,
+            name_known_voices: true,
             word_timestamps: true,
             playback_speed: 1.0,
             api_profiles: vec![
@@ -887,7 +891,7 @@ mod safety_tests {
         store.conn.execute("INSERT INTO kv VALUES ('settings', ?1)", params![settings])?;
         let s = store.load_settings();
         assert_eq!((s.default_model_id.as_str(), s.default_mic_name.as_str(), s.cpu_threads, s.use_gpu), ("whisper-small", "Zoe", 3, false));
-        assert!(s.folder_watch.enabled && s.folder_watch.export_vtt && s.check_for_updates && s.nvidia_pack_choice.is_none());
+        assert!(s.folder_watch.enabled && s.folder_watch.export_vtt && s.check_for_updates && s.name_known_voices && s.nvidia_pack_choice.is_none());
         assert_eq!(s.last_project_path.as_deref(), Some("x.json"));
         let job = r#"{"id":"1","title":"t","source_path":"a.mp4","project_path":"p","backend":"WhisperCpp","model_id":"m","language":"auto","task_translate":false,"diarize":true,"speaker_count":2,"audio_track":1,"mic_track":0,"mic_label":"Me","initial_prompt":"","use_vad":true,"status":"Completed","progress":1.0,"stage":"Completed","error":null,"duration_secs":3.5,"created_at":"2026-01-01T00:00:00Z","finished_at":null}"#;
         store.conn.execute("INSERT INTO jobs VALUES ('1','2026-01-01T00:00:00+00:00',?1)", params![job])?;

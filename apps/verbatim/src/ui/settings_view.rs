@@ -248,6 +248,12 @@ pub fn show_settings_view(ui: &mut Ui, page: &mut SettingsPage, settings: &mut A
                             });
                             ui.end_row();
 
+                            ui.label(semibold("Known Voices"));
+                            changed |= theme::styled_checkbox(ui, &mut settings.name_known_voices, "Name them after a transcription")
+                                .on_hover_text("For transcriptions that identify speakers. Only clear matches get a name, and Review marks them with an Undo.")
+                                .changed();
+                            ui.end_row();
+
                             if crate::spec::spec().update_feed.is_some() {
                                 ui.label(semibold("Updates"));
                                 let label = format!("Check for updates when {} starts", crate::spec::app_name());

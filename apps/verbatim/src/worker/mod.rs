@@ -6,8 +6,10 @@ use speech_core::pipeline::{cache_file, process_track, regroup_track, spans_file
 use crate::models::download::{download_model, DownloadProgress};
 use crate::models::{find_spec, projects_dir};
 use crate::project::export::{export_new, free_name, ExportFormat, ExportOptions};
-use crate::project::{Names, Project, TranscriptRow, WordTiming};
+use crate::project::{default_track_name, Names, Project, TranscriptRow, WordTiming};
 use crate::storage::{AppSettings, FolderWatchConfig, JobStatus, TranscriptionJobRecord};
+use crate::job::Progress;
+use crate::voices;
 use crate::ui::components::count;
 use anyhow::{anyhow, Result};
 use recording::Recording;
@@ -762,6 +764,20 @@ fn execute_transcription_job(
     let project_path = project_folder.join(format!("{safe_stem}.verbatim.json"));
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
     project.path = Some(project_path.clone());
+    let recognized = if job.diarize && settings.name_known_voices {
+        let (cancel, job_id, evt_tx) = (cancel.clone(), job.id.clone(), evt_tx.clone());
+        let progress: Progress = Arc::new(move |stage, _| {
+            anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
+            let _ = evt_tx.send(WorkerEvent::JobProgress { job_id: job_id.clone(), progress: 0.98, stage });
+            Ok(())
+        });
+        // The transcript is worth more than the names. Known Voices says what is wrong there.
+        voices::name_known(&mut project, settings.cpu_threads, settings.use_gpu, &progress)
+            .unwrap_or_else(|e| { tracing::warn!("Could not look for known voices: {e:#}"); 0 })
+    } else {
+        0
+    };
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Canceled");
     project.save()?;
     let _ = pending.keep();
     drop(mark);
@@ -799,8 +815,10 @@ fn execute_transcription_job(
     job.status = JobStatus::Completed;
     job.progress = 1.0;
     job.stage = if project.rows.is_empty() { "Completed · no speech found".to_string() } else { "Completed".to_string() };
-    if corrected > 0 {
-        job.stage = format!("Completed · {corrected} {} fixed", if corrected == 1 { "word" } else { "words" });
+    for (n, what, done) in [(corrected, "word", "fixed"), (recognized, "voice", "recognized")] {
+        if n > 0 {
+            job.stage += &format!(" · {} {done}", count(n, what));
+        }
     }
     let mut warnings = describe_audio_problems(&audio_problems, tracks.len());
     if !pack_problems.is_empty() {
@@ -953,13 +971,6 @@ fn regroup_report(old: &[TranscriptRow], old_names: &[String], new: &Project, pe
         say(format!("Couldn't tell which voice is {}, so check the names.", lost.join(" or ")));
     }
     out
-}
-
-/// "Track 2" or "Track 2 · Voice 1", which nobody typed.
-fn default_track_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("Track ") else { return false };
-    let number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    number(rest) || rest.split_once(" · Voice ").is_some_and(|(track, voice)| number(track) && number(voice))
 }
 
 /// How many voices a track has. Someone who mostly speaks on another track and has a few
@@ -1438,6 +1449,41 @@ fn unicode_paths_and_device_name_titles_transcribe_and_reopen() -> Result<()> {
     assert!(!project.rows.is_empty() && project.names.len() >= 1);
     assert!(project.audio_sources.values().all(|p| p.exists()));
     assert_eq!(crate::project::deletion_target(&path, &projects)?, path.parent().unwrap());
+    Ok(())
+}
+
+/// Learned from one transcription, named in the next, unless Settings says otherwise.
+#[test]
+#[ignore = "needs SPEECH_MODELS_DIR with the default model and speaker identification, an empty VERBATIM_DATA_DIR, and two recordings of the same two people, VERBATIM_TEST_WAV and VERBATIM_TEST_WAV2"]
+fn known_voices_get_their_names_in_the_next_transcription() -> Result<()> {
+    let projects = tempfile::tempdir()?;
+    let run = |wav: &str, settings: &AppSettings| -> Result<(String, Project)> {
+        let mut job = TranscriptionJobRecord::new("call".into(), std::env::var(wav)?, settings);
+        job.diarize = true;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let (done, path) = execute_transcription_job(projects.path(), job, settings, None, Default::default(), &tx)?;
+        Ok((done.stage, Project::load(&path)?))
+    };
+    let on = AppSettings { cpu_threads: 4, ..Default::default() };
+    let (first_call, next_call) = ("VERBATIM_TEST_WAV", "VERBATIM_TEST_WAV2");
+    let (stage, first) = run(first_call, &on)?;
+    assert_eq!((stage.as_str(), &first.names[..]), ("Completed", &[String::new(), String::new()][..]), "nobody is known yet");
+    let mut known = voices::Voices::new();
+    let mut embed = voices::encoder(4, false)?;
+    for (voice, name) in ["Ann", "Bo"].into_iter().enumerate() {
+        known.learn(name.into(), voices::enroll(&first, voice, &mut embed)?);
+    }
+    let list = crate::spec::spec().shared_data_dir().join(voices::FILE);
+    crate::own_file::save(&list, &known)?;
+    let (stage, second) = run(next_call, &on)?;
+    assert_eq!((stage.as_str(), &second.names[..]), ("Completed · 2 voices recognized", &["Ann".to_string(), "Bo".into()][..]));
+    assert!((0..2).all(|v| second.recognized_in(v).is_some_and(|r| r.before.is_empty())));
+    let (_, off) = run(next_call, &AppSettings { name_known_voices: false, ..on.clone() })?;
+    assert!(off.recognized.is_empty() && off.names.iter().all(String::is_empty));
+    // A list that can't be read costs no transcript.
+    std::fs::write(&list, "{")?;
+    let (stage, damaged) = run(next_call, &on)?;
+    assert!(stage == "Completed" && !damaged.rows.is_empty());
     Ok(())
 }
 

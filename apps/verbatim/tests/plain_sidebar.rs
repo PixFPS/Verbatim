@@ -9,12 +9,12 @@ use verbatim::ui::VerbatimApp;
 use verbatim::VERBATIM;
 
 const ROWS: [&str; 13] = [
-    "WORKFLOW", "Record", "New Project", "Projects", "Review", "Export", "LIBRARY", "Search", "Known Voices", "SYSTEM", "Word Packs", "Models", "Settings",
+    "WORKFLOW", "Record", "New Project", "Projects", "Review", "Export", "LIBRARY", "Search", "Known Voices", "Word Packs", "SYSTEM", "Models", "Settings",
 ];
 /// Centers of `ROWS`, 44 from row to row and 49.5 from the last one to the next heading.
-const CENTERS: [f32; 13] = [82.5, 120.0, 164.0, 208.0, 252.0, 296.0, 345.5, 383.0, 427.0, 476.5, 514.0, 558.0, 602.0];
+const CENTERS: [f32; 13] = [82.5, 120.0, 164.0, 208.0, 252.0, 296.0, 345.5, 383.0, 427.0, 471.0, 520.5, 558.0, 602.0];
 /// In the smallest window, where all of them come closer together to fit.
-const CLOSER: [f32; 13] = [82.5, 113.5, 150.5, 187.5, 224.5, 261.5, 301.5, 332.5, 369.5, 409.5, 440.5, 477.5, 514.5];
+const CLOSER: [f32; 13] = [82.5, 113.5, 150.5, 187.5, 224.5, 261.5, 301.5, 332.5, 369.5, 406.5, 446.5, 477.5, 514.5];
 
 #[test]
 fn rows_stay_where_they_were_without_an_extension() {

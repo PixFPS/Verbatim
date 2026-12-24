@@ -8,7 +8,7 @@ mod speech;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +38,9 @@ pub struct Project {
     /// When the recording was made, noted while transcribing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<crate::recorded::Recorded>,
+    /// Whom the app recognized while transcribing, by the [id](Names::id) of the voice.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recognized: BTreeMap<String, Recognized>,
     #[serde(skip)]
     pub path: Option<PathBuf>,
     #[serde(skip)]
@@ -58,6 +61,22 @@ pub struct Project {
     /// What a regrouping found, for the files beside the project. Written once the user has it.
     #[serde(skip)]
     pub voice_files: Vec<speech_core::pipeline::VoiceFile>,
+}
+
+/// A known voice in this project. Whether the voice has the name, or only could have it, is what
+/// its name says: someone may have changed that since.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recognized {
+    pub name: String,
+    /// What the voice was called before.
+    pub before: String,
+}
+
+/// "Track 2" or "Track 2 · Voice 1", which nobody typed.
+pub(crate) fn default_track_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("Track ") else { return false };
+    let number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    number(rest) || rest.split_once(" · Voice ").is_some_and(|(track, voice)| number(track) && number(voice))
 }
 
 fn file_names<S: serde::Serializer>(sources: &HashMap<String, PathBuf>, to: S) -> Result<S::Ok, S::Error> {
@@ -159,6 +178,7 @@ impl Project {
             duration_secs: None,
             audio_sources: HashMap::new(),
             recorded: None,
+            recognized: BTreeMap::new(),
             path: None,
             is_vdesk_format: false,
             known: None,
@@ -176,6 +196,18 @@ impl Project {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("Voice {:02}", idx + 1))
+    }
+
+    /// Nobody said yet who this voice is.
+    pub fn is_unnamed(&self, voice: usize) -> bool {
+        self.names.get(voice).is_none_or(|name| name.trim().is_empty() || default_track_name(name.trim()))
+    }
+
+    /// Whom the app recognized in this voice, as long as it still has that name or its old one.
+    pub fn recognized_in(&self, voice: usize) -> Option<&Recognized> {
+        let known = self.recognized.get(self.names.id(voice)?)?;
+        let name = self.names[voice].trim();
+        (name == known.name || name == known.before).then_some(known)
     }
 
     pub fn named_speaker_count(&self) -> usize {
@@ -402,6 +434,7 @@ impl Project {
                 duration_secs: if duration > 0.0 { Some(duration) } else { None },
                 audio_sources,
                 recorded: None,
+                recognized: BTreeMap::new(),
                 path: Some(path.to_path_buf()),
                 is_vdesk_format: true,
                 known: None,

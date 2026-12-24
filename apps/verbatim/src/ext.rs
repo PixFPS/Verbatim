@@ -1,6 +1,6 @@
 //! Extra pages for an app built on this crate.
 //!
-//! An [`Extension`] adds a sidebar section between WORKFLOW and SYSTEM, draws the pages
+//! An [`Extension`] adds a sidebar section between LIBRARY and SYSTEM, draws the pages
 //! behind it, and can add cards to Settings. The rest of the app stays the same.
 //! It gets the app's state through [`Host`], and asks for anything that would change
 //! that state with a request ([`Host::navigate`] and so on), applied right after the call.
@@ -35,22 +35,12 @@ pub use crate::ui::search_view::ID as SEARCH;
 pub const KNOWN_VOICES: &str = "voices";
 
 /// One sidebar row. `id` names the page in [`Extension::show`] and `--tab=<id>`.
-///
-/// With the id of a built-in page, such as [`KNOWN_VOICES`], the page has its row here instead of
-/// in the LIBRARY section. The app draws that row and the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavItem {
     pub id: &'static str,
     pub label: &'static str,
     pub enabled: bool,
     pub badge: Option<usize>,
-}
-
-impl NavItem {
-    /// A place for a built-in page.
-    pub fn built_in(id: &'static str) -> Self {
-        Self { id, label: "", enabled: true, badge: None }
-    }
 }
 
 /// See [`Extension::offer`].
