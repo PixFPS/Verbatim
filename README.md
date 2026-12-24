@@ -16,9 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/PixFPS/Verbatim?color=8b5cf6" alt="License"></a>
 </p>
 
-## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.2.0/Verbatim-Setup-0.2.0-x64.exe)
+## [Download for Windows (64-bit)](https://github.com/PixFPS/Verbatim/releases/download/v0.2.1/Verbatim-Setup-0.2.1-x64.exe)
 
-[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.2.0) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/PixFPS/Verbatim/releases/tag/v0.2.1) · [Verify the installer](#verify-a-release) · [Build from source](#build-from-source)
 
 ![Review: transcript lines with named speakers](apps/verbatim/docs/screenshots/review.png)
 
@@ -86,7 +86,7 @@ Transcription finds the voices, and you name them once in **Review**. Every line
 | --- | --- |
 | ![Search results for one word, with the lines before and after](apps/verbatim/docs/screenshots/search.png) | ![Known Voices suggesting a name for an unnamed speaker](apps/verbatim/docs/screenshots/known-voices.png) |
 
-<sub>The projects, speakers and recordings shown are made up.</sub>
+<sub>The lines shown are from the English subtitles of Neon Genesis Evangelion, episodes 1, 2 and 11.</sub>
 
 ## Word packs
 
@@ -151,7 +151,7 @@ The [release workflow](.github/workflows/release.yml) builds from a version tag,
 Download `SHA256SUMS` alongside the installer. Run the following in PowerShell in that directory.
 
 ```powershell
-$file = 'Verbatim-Setup-0.2.0-x64.exe'
+$file = 'Verbatim-Setup-0.2.1-x64.exe'
 $expected = Get-Content SHA256SUMS | Where-Object { $_.EndsWith("  $file") }
 if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split ' ')[0]) {
     throw 'Installer checksum mismatch'
@@ -161,7 +161,7 @@ if (@($expected).Count -ne 1 -or (Get-FileHash $file).Hash -ne ($expected -split
 With the GitHub CLI, verify the attestation against this repository and release tag.
 
 ```powershell
-gh attestation verify .\Verbatim-Setup-0.2.0-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.2.0
+gh attestation verify .\Verbatim-Setup-0.2.1-x64.exe --repo PixFPS/Verbatim --source-ref refs/tags/v0.2.1
 ```
 
 ## Build from source
