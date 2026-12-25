@@ -176,6 +176,10 @@ fn render_export(
 /// The text with every kind of line break as `\n`, and no control characters besides that and tabs,
 /// which spreadsheets, players and Word would trip over.
 fn plain(text: &str) -> String {
+    // Hardly any line needs it. What does starts with one of these bytes in UTF-8.
+    if !text.bytes().any(|b| (b < b' ' && !matches!(b, b'\n' | b'\t')) || matches!(b, 0x7F | 0xC2 | 0xE2 | 0xEF)) {
+        return text.to_string();
+    }
     let tidy = |c| match c {
         '\r' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => '\n',
         '\t' | '\n' => c,
@@ -205,15 +209,13 @@ pub fn render_text(project: &Project, rows: &[TranscriptRow], opts: &ExportOptio
                 out.push('\n');
             }
             for row in rows {
-                let mut line = String::new();
                 if opts.include_timestamps {
-                    line.push_str(&format!("[{}] ", format_timestamp(row.start)));
+                    out.push_str(&format!("[{}] ", format_timestamp(row.start)));
                 }
                 if opts.include_speakers {
-                    line.push_str(&format!("{}: ", one_line(&project.speaker_label(row.speaker))));
+                    out.push_str(&format!("{}: ", one_line(&project.speaker_label(row.speaker))));
                 }
-                line.push_str(&plain(&row.text));
-                out.push_str(&line);
+                out.push_str(&plain(&row.text));
                 out.push('\n');
             }
         }
@@ -396,16 +398,9 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
+/// For text from `plain`. Control characters are not allowed in XML; Word refuses the whole document.
 fn xml_escape(s: &str) -> String {
-    // Control characters are not allowed in XML; Word refuses the whole document.
-    s.chars()
-        .map(|c| match c {
-            '\t' | '\n' | '\r' => c,
-            c if c < ' ' || matches!(c, '\u{FFFE}' | '\u{FFFF}') => ' ',
-            c => c,
-        })
-        .collect::<String>()
-        .replace('&', "&amp;")
+    s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -1318,5 +1313,44 @@ fn breaks_tabs_and_control_characters_fit_every_format() {
 fn csv_guards_the_wide_signs_too() {
     for sign in ['=', '+', '-', '@', '＝', '＋', '－', '＠'] {
         assert_eq!(csv_escape(&format!(" {sign}1+1")), format!("\"' {sign}1+1\""));
+    }
+}
+
+/// Each format with 20,000 lines, the middle of 15 times.
+#[test]
+#[ignore = "a measurement"]
+fn time_of_every_export_with_20_000_lines() {
+    let mut p = Project::new_empty("Long".into());
+    p.names = (0..6).map(|i| format!("P{i}")).collect::<Vec<_>>().into();
+    p.rows = (0..20_000).map(|i| TranscriptRow {
+        start: i as f64 * 2.0, end: i as f64 * 2.0 + 1.5, text: format!("Line {i} says hello to everyone in the room, and that's it."), speaker: i % 6,
+        source: "audio".into(), needs_review: i % 9 == 0, words: vec![],
+    }).collect();
+    let dir = tempfile::tempdir().unwrap();
+    for format in [ExportFormat::Txt, ExportFormat::Srt, ExportFormat::Vtt, ExportFormat::Json, ExportFormat::Csv, ExportFormat::Markdown, ExportFormat::Docx] {
+        let opts = ExportOptions { format, ..Default::default() };
+        let mut times: Vec<_> = (0..15).map(|_| {
+            let started = std::time::Instant::now();
+            if format == ExportFormat::Docx {
+                export_project(&p, &dir.path().join("a.docx"), &opts).unwrap();
+            } else {
+                assert!(render_text(&p, &p.rows, &opts).len() > 1_000_000);
+            }
+            started.elapsed().as_secs_f64() * 1e3
+        }).collect();
+        times.sort_by(f64::total_cmp);
+        println!("{format:?}: {:.2} ms", times[7]);
+    }
+}
+
+/// Most lines are taken as they are, without a look at each letter.
+#[test]
+fn text_is_tidied_exactly_where_it_has_to_be() {
+    for c in '\0'..=char::MAX {
+        let odd = c.is_control() && !matches!(c, '\n' | '\t') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}');
+        let text = format!("a{c}b");
+        let tidy = plain(&text);
+        assert_eq!(tidy != text, odd, "{c:?}");
+        assert!(!odd || matches!(&*tidy, "a b" | "a\nb"), "{c:?}: {tidy:?}");
     }
 }

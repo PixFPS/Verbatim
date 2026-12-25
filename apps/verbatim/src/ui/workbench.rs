@@ -796,10 +796,8 @@ impl WorkbenchState {
         proj.rows[first].needs_review = false;
 
         self.change_lines(|rows, lines| {
-            for &idx in ids.iter().skip(1).rev() {
-                rows.remove(idx);
-                lines.remove(idx);
-            }
+            lines::take_out(rows, &ids[1..]);
+            lines::take_out(lines, &ids[1..]);
         });
 
         self.select_row(first);
@@ -1006,16 +1004,18 @@ impl WorkbenchState {
         self.redo_stack.clear();
         let count = changed.len() - emptied;
         self.change_lines(|rows, ids| {
-            for (row, text) in changed.into_iter().rev() {
+            let mut gone = Vec::new();
+            for (row, text) in changed {
                 if text.trim().is_empty() {
-                    rows.remove(row);
-                    ids.remove(row);
+                    gone.push(row);
                 } else {
                     rows[row].text = text;
                     // Word timings describe the old text.
                     rows[row].words.clear();
                 }
             }
+            lines::take_out(rows, &gone);
+            lines::take_out(ids, &gone);
         });
         self.rebuild_sample_picks();
         self.save_edit();

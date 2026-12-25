@@ -548,11 +548,9 @@ impl Project {
                 }
             }
         }
-        for k in indices {
-            if !picks.contains(&k) {
-                picks.push(k);
-            }
-        }
+        // Only the spread ones can be there already. A voice can have thousands of lines.
+        let spread = picks.clone();
+        picks.extend(indices.into_iter().filter(|k| !spread.contains(k)));
         picks
     }
 
@@ -1002,3 +1000,23 @@ mod together_tests;
 #[cfg(test)]
 #[path = "together_found2.rs"]
 mod together_found2;
+
+/// First a few that are spread over the recording, the best ones first. Then the others.
+#[test]
+fn every_line_of_a_voice_is_a_sample_once() {
+    let mut p = Project::new_empty("call".into());
+    p.rows = (0..3000).map(|i| TranscriptRow {
+        start: i as f64 * 3.0, end: i as f64 * 3.0 + (i * 7 % 11) as f64, text: "hi".into(), speaker: i % 2,
+        source: "audio".into(), needs_review: i % 5 == 0, words: vec![],
+    }).collect();
+    for voice in 0..2 {
+        let picks = p.suggest_samples(voice);
+        let first = &picks[..8];
+        assert!(first.iter().enumerate().all(|(n, &a)| first[..n].iter().all(|&b| (p.rows[a].start - p.rows[b].start).abs() > 35.0)));
+        let mut lines = picks.clone();
+        lines.sort();
+        assert_eq!(lines, (voice..3000).step_by(2).collect::<Vec<_>>());
+        let score = |&k: &usize| { let r = &p.rows[k]; let d = r.end - r.start; f64::from(u8::from(r.needs_review)) * 3.0 + (d.min(8.0) - 6.0).abs() + 0.25 * (d - 8.0).max(0.0) };
+        assert!(picks[8..].is_sorted_by_key(score));
+    }
+}

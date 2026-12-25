@@ -203,6 +203,12 @@ fn time_of_every_step_with_50_000_lines() {
     assert!((0..50_000).all(|i| text(&wb, i).contains("bye")));
     time("undo it", &mut || { wb.undo(); });
     assert!((0..50_000).all(|i| text(&wb, i).contains("hello")));
+    // The whole text of every second line, so those lines go.
+    for i in (0..50_000).step_by(2) { wb.project.as_mut().unwrap().rows[i].text = "um".into(); }
+    time("replace in all, which empties half of them", &mut || { wb.search_query = "um".into(); wb.replace_with.clear(); wb.replace_all_matches(); });
+    assert_eq!(wb.project.as_ref().unwrap().rows.len(), 25_000);
+    time("undo it", &mut || { wb.undo(); });
+    assert_eq!(wb.project.as_ref().unwrap().rows.len(), 50_000);
     wb.search_query.clear();
     time("merge two voices", &mut || { wb.merge_duplicate_speaker(5, 0); });
     time("undo it", &mut || { wb.undo(); });

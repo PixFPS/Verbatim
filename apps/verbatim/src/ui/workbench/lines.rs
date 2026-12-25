@@ -159,3 +159,25 @@ impl WorkbenchState {
         self.scroll_to_row = Some(row);
     }
 }
+
+/// Takes out what is at these places, which are in order. One by one, each would move all that follow.
+pub(super) fn take_out<T>(list: &mut Vec<T>, places: &[usize]) {
+    let (mut at, mut gone) = (0, places.iter().peekable());
+    list.retain(|_| {
+        let stays = gone.next_if(|&&place| place == at).is_none();
+        at += 1;
+        stays
+    });
+}
+
+#[test]
+fn taking_out_many_is_the_same_as_one_by_one() {
+    for places in 0..1u32 << 8 {
+        let places: Vec<usize> = (0..8).filter(|i| places >> i & 1 == 1).collect();
+        let mut one_by_one: Vec<usize> = (0..8).collect();
+        let mut at_once = one_by_one.clone();
+        places.iter().rev().for_each(|&i| { one_by_one.remove(i); });
+        take_out(&mut at_once, &places);
+        assert_eq!(at_once, one_by_one);
+    }
+}
