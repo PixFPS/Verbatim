@@ -282,10 +282,11 @@ fn damaged(error: &anyhow::Error) -> bool {
     use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error};
     error.is::<check::Damage>()
         || error.chain().filter_map(|e| e.downcast_ref::<rusqlite::Error>()).any(|e| {
-            matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+            // With a damaged version in its header, SQLite only reads the file.
+            matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::ReadOnly))
                 // What was written there was of the right kind.
                 || matches!(e, FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) | Utf8Error(..))
-                || e.to_string().contains("no such table")
+                || ["no such table", "unsupported file format"].iter().any(|why| e.to_string().contains(why))
         })
 }
 

@@ -484,6 +484,25 @@ fn a_damaged_index_is_made_again() {
     assert_eq!(index.query(&Query::new("alpha")).unwrap().len(), 1);
 }
 
+/// SQLite has other words than "damaged" for these.
+#[test]
+fn an_index_with_a_damaged_header_is_made_again() {
+    for (at, to) in [(47, 5), (18, 0x7F), (19, 0x7F)] {
+        let b = Bench::new();
+        b.save("One", &["Ann"], &[(0, "alpha")]);
+        b.refresh();
+        b.save("Two", &["Ann"], &[(0, "alpha")]);
+        let Bench { dir, index } = b;
+        drop(index);
+        let mut raw = fs::read(index_file(dir.path())).unwrap();
+        raw[at] = to;
+        fs::write(index_file(dir.path()), raw).unwrap();
+        let index = corrections::open(dir.path()).unwrap_or_else(|e| panic!("byte {at}: {e:#}"));
+        index.refresh(|_| true).unwrap_or_else(|e| panic!("byte {at}: {e:#}"));
+        assert_eq!(index.query(&Query::new("alpha")).unwrap().len(), 2, "byte {at}");
+    }
+}
+
 /// A crash or a power cut comes before the fingerprint. What was read until then stays, unless it
 /// is damaged.
 #[test]
