@@ -434,11 +434,22 @@ fn is_busy(error: &anyhow::Error) -> bool {
 
 /// Only real damage moves the file aside; a locked or unreadable database is left alone.
 fn is_damaged(error: &anyhow::Error) -> bool {
-    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-    matches!(
-        error.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::SqliteFailure(e, _)) if matches!(e.code, DatabaseCorrupt | NotADatabase)
-    )
+    use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_ERROR, SQLITE_NOTADB};
+    // Opening always asks the same. If that is an error, a table or the format is not as it was.
+    match error.downcast_ref::<rusqlite::Error>() {
+        Some(rusqlite::Error::SqliteFailure(e, _) | rusqlite::Error::SqlInputError { error: e, .. }) => {
+            matches!(e.extended_code.get() & 0xFF, SQLITE_CORRUPT | SQLITE_ERROR | SQLITE_NOTADB)
+        }
+        _ => false,
+    }
+}
+
+/// SQLite takes a file with a version it doesn't know for one that it may only read, and then
+/// nothing can be saved. There are only versions 1 and 2.
+fn has_unknown_version(db_path: &Path) -> bool {
+    let mut head = [0; 20];
+    let read = std::fs::File::open(db_path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head));
+    read.is_ok() && head[18] > 2
 }
 
 /// SQLite's usual way to open files stops at 260 characters, with room needed for the names
@@ -510,7 +521,10 @@ impl Storage {
     fn open_raw(db_path: &Path) -> Result<Self> {
         let conn = connect(db_path)?;
         // Opening only reads the first page; damage further in shows up here.
-        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        let mut check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if has_unknown_version(db_path) {
+            check = "unknown version".into();
+        }
         if check != "ok" {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
@@ -532,6 +546,8 @@ impl Storage {
                  payload TEXT NOT NULL
              );",
         )?;
+        conn.prepare("SELECT key, value FROM kv")?;
+        conn.prepare("SELECT id, created_at, payload FROM jobs")?;
         // Older versions only marked deleted jobs as free space, with the titles in it.
         if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
             // Fails while another window writes. Then the next start does it.
@@ -926,6 +942,32 @@ fn a_damaged_database_keeps_its_log() -> Result<()> {
     let kept = std::fs::read_dir(dir.path())?.flatten().map(|e| e.path())
         .find(|p| p.to_string_lossy().contains(".damaged-") && p.to_string_lossy().ends_with("-wal"));
     assert_eq!(std::fs::read(kept.expect("the log is gone"))?, b"the latest changes");
+    Ok(())
+}
+
+/// SQLite has other words than "damaged" for these. Verbatim didn't start any more, or saved
+/// nothing.
+#[test]
+fn a_damaged_header_or_table_is_set_aside_too() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let good = dir.path().join("good.sqlite");
+    Storage::open_at(&good)?.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let good = std::fs::read(&good)?;
+    let column = good.windows(8).position(|w| w == b"key TEXT").unwrap();
+    for (name, at, to) in [("format", 47, 5), ("write version", 18, 0x7F), ("column", column, b'j')] {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder)?;
+        let db = folder.join("v.sqlite");
+        let mut bytes = good.clone();
+        bytes[at] = to;
+        std::fs::write(&db, bytes)?;
+        let store = Storage::open_at(&db).with_context(|| name)?;
+        store.save_settings(&AppSettings { default_mic_name: "Zoe".into(), ..Default::default() }).with_context(|| name)?;
+        drop(store);
+        assert_eq!(Storage::open_at(&db)?.load_settings().default_mic_name, "Zoe", "{name}");
+        let kept = std::fs::read_dir(&folder)?.flatten().filter(|e| e.file_name().to_string_lossy().contains(".damaged-")).count();
+        assert_eq!(kept, 1, "{name}: the damaged file is kept");
+    }
     Ok(())
 }
 
