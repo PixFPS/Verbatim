@@ -170,7 +170,11 @@ fn searching(s: &mut Session, projects: &[(&str, &str)]) {
         let mut p = example_project(root.path());
         p.title = (*title).into();
         p.names = vec![(*who).into(), "Bo".into()].into();
-        p.save_to(&root.path().join(format!("projects/{i}/{i}.verbatim.json"))).unwrap();
+        let file = root.path().join(format!("projects/{i}/{i}.verbatim.json"));
+        p.save_to(&file).unwrap();
+        // New files are read again every few seconds, which a slow PC shows in the middle of a test.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
     }
     s.app.search = Some(Search::at(s.context(), root.path().into()));
     s.keep = Some(Box::new(root));
