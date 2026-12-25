@@ -9,3 +9,12 @@ description = "Build script helpers and the shared installer part, for Verbatim 
 [lib]
 path = "windows.rs"
 doctest = false
+
+# Only for releases, and not part of any app.
+[[example]]
+name = "names"
+path = "names.rs"
+
+[dev-dependencies]
+rustc-demangle = "0.1"
+zip.workspace = true

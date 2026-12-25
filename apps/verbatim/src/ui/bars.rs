@@ -1,5 +1,6 @@
-//! What comes by itself while someone is working: an update, a running link import and
-//! recordings that arrived meanwhile. It lies over the bottom of the page and pushes nothing.
+//! What comes by itself while someone is working: an update, a running link import, recordings
+//! that arrived meanwhile and a crash of the last run. It lies over the bottom of the page and
+//! pushes nothing.
 
 use super::*;
 use crate::ext::KNOWN_VOICES;
@@ -16,6 +17,8 @@ pub(super) enum Bar {
     /// Waits for an answer, and the recordings with it.
     Arrived,
     Update,
+    /// The app crashed last time and wrote a report.
+    Crashed,
     /// From the extension for the page that is open. The number tells one from another.
     Offer(u64),
 }
@@ -110,6 +113,9 @@ impl VerbatimApp {
         if self.update_available.is_some() && !waiting.contains(&Bar::Installing) {
             waiting.push(Bar::Update);
         }
+        if self.crash_report.is_some() {
+            waiting.push(Bar::Crashed);
+        }
         let page = match self.tab {
             ActiveTab::Extension(id) => id,
             ActiveTab::KnownVoices => KNOWN_VOICES,
@@ -148,6 +154,7 @@ impl VerbatimApp {
             Some(Bar::LinkImport) => self.link_import_bar(&ctx, rect),
             Some(Bar::Arrived) => self.arrived_bar(&ctx, rect),
             Some(Bar::Update | Bar::Installing) => self.update_bar(&ctx, rect),
+            Some(Bar::Crashed) => self.crash_bar(&ctx, rect),
             Some(Bar::Offer(_)) => if let Some(offer) = offer {
                 self.offer_bar(&ctx, rect, page, offer);
             },
@@ -198,6 +205,18 @@ impl VerbatimApp {
         if let Some(transcribe) = answer {
             self.worker.answer_arrived(transcribe);
             self.arrived = 0;
+        }
+    }
+
+    fn crash_bar(&mut self, ctx: &Context, page: Rect) {
+        let text = format!("Something in {} crashed last time. A short report about it is on this PC.", app_name());
+        let answer = plate(ctx, page, self.bars.is_deaf(ctx), text, |ui| {
+            let dismiss = ui.add(secondary_button("Dismiss")).on_hover_text("Keep the report, but don't ask again").clicked();
+            let show = ui.add(secondary_button("Show Report")).on_hover_text("It says what stopped and where. It is never sent anywhere.").clicked();
+            (show || dismiss).then_some(show)
+        });
+        if let Some(show) = answer {
+            self.crash_report.take().into_iter().for_each(|report| crate::crash::answer(report, show));
         }
     }
 

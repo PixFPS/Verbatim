@@ -318,6 +318,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>,
                 let evt = evt_tx.clone();
                 let cancels_ref = dl_cancels.clone();
                 thread::spawn(move || {
+                    let _doing = crate::crash::doing("Downloading a model");
                     let res = if let Some(spec) = find_spec(&model_id) {
                         download_model(&spec, cancel, |p: DownloadProgress| {
                             let _ = evt.send(WorkerEvent::DownloadProgress(p));
@@ -421,6 +422,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>,
             } => {
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
+                    let _doing = crate::crash::doing("Grouping the voices again");
                     match guarded(|| execute_recluster(project, new_speaker_count, threads, gpu)) {
                         Ok((updated, msg)) => {
                             let _ = evt.send(WorkerEvent::ReclusterFinished {
@@ -455,6 +457,7 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>,
                     }
                     let _guard = ResetGuard;
                     let (vocabulary, _) = crate::wordpacks::load_vocabulary(&settings.word_packs);
+                    let _doing = crate::crash::doing(format!("Live preview with {}", crate::crash::model(settings.default_backend, &settings.default_model_id, settings.use_gpu)));
                     let cfg = TranscriptionConfig {
                         vocabulary: Arc::new(vocabulary),
                         backend: settings.default_backend,
@@ -729,6 +732,9 @@ fn execute_transcription_job(
         api_profile: settings.active_profile().cloned(),
     };
 
+    // Only an online provider has a name in its steps, and that is the user's.
+    let doing = crate::crash::doing(format!("Transcribing with {}", crate::crash::model(job.backend, &job.model_id, settings.use_gpu)));
+    let says_step = job.backend != crate::models::AsrBackend::OpenAiApi;
     // Each stream is decoded and processed on its own. Never feed audio from another stream
     // to the recognizer or reuse a speaker identity across independent tracks.
     let at_once = speech_core::compute::tracks_at_once(job.backend, settings.use_gpu);
@@ -745,7 +751,11 @@ fn execute_transcription_job(
             let overall = all.iter().map(|(p, _)| p).sum::<f32>() / all.len() as f32;
             // Of the tracks under way, name the one with the most left to do.
             let slowest = all.iter().filter(|(p, stage)| *p < 1.0 && !stage.is_empty()).min_by(|a, b| a.0.total_cmp(&b.0));
-            emit(overall * 0.97, slowest.map_or(stage, |(_, stage)| stage));
+            let stage = slowest.map_or(stage, |(_, stage)| stage);
+            if says_step {
+                doing.step(stage);
+            }
+            emit(overall * 0.97, stage);
         };
         anyhow::ensure!(!stop.load(Ordering::Relaxed), "Canceled");
         progress(0.0, "Extracting audio…");

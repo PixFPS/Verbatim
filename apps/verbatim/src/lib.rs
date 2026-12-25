@@ -3,6 +3,7 @@
 //! See [`spec`](mod@spec) for branding and [`ext`] for extra pages.
 
 pub mod audio;
+pub mod crash;
 pub mod ext;
 pub mod focus;
 pub mod job;
@@ -123,7 +124,7 @@ pub fn file_dialog() -> rfd::FileDialog {
     rfd::FileDialog::new()
 }
 
-/// Shows a folder in Explorer.
+/// Shows a folder in Explorer, or a file in the program that opens such files.
 pub fn open_folder(folder: &std::path::Path) -> std::io::Result<()> {
     if !this_pc::is_the_app() {
         return Ok(());
@@ -478,6 +479,13 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if first.as_ref().is_some_and(|arg| arg == "--smoke-crash") {
+        if let Err(error) = crash::smoke(app, args) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if first.as_ref().is_some_and(|arg| arg == "--install-gpu-pack") {
         // Installs the NVIDIA GPU pack into this copy's model folder, without the UI.
         speech_core::models::set_models_dir(app.models_dir());
@@ -547,6 +555,7 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
         show_problem(&format!("{} is already open, perhaps for another user of this PC. Close it there first.", app.name));
         return Ok(());
     };
+    let _watch = crash::watch(app);
     if let Err(e) = storage::Storage::open() {
         show_problem(&format!("{} can't open its settings and project list. Nothing was changed.\n\n{e:#}\n\n{}", app.name, models::app_data_dir().display()));
         return Ok(());
@@ -559,21 +568,6 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
     if let Err(e) = speech_core::models::gpu_pack::activate() {
         eprintln!("NVIDIA GPU pack: {e:#}");
     }
-
-    let log_dir = models::app_data_dir().join("logs");
-    let _ = std::fs::create_dir_all(&log_dir);
-    let panic_log = log_dir.join("crash.log");
-    std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&panic_log)
-        {
-            // Panic payloads can contain transcript text, prompts or local paths.
-            let line = info.location().map(|loc| loc.line()).unwrap_or_default();
-            let _ = writeln!(f, "[{}] PANIC at line {line}", chrono::Local::now());
-        }
-    }));
 
     tracing_subscriber::fmt()
         .with_env_filter(

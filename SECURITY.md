@@ -15,7 +15,8 @@ Start at [main.rs](apps/verbatim/src/main.rs). The [interface](apps/verbatim/src
 
 | Location | Typical contents |
 | --- | --- |
-| `%LOCALAPPDATA%\verbatim\Verbatim\data` | Settings, queue and job history, model downloads, project directories and crash logs |
+| `%LOCALAPPDATA%\verbatim\Verbatim\data` | Settings, queue and job history, model downloads, project directories and `logs` |
+| `logs` in that folder | Up to 5 crash reports, and while the app runs what it is doing. A report has the version, the time, the place in the code, the model in use, Windows and the graphics driver. It has no names of files, no spoken text and no folders, and is never sent |
 | `wordpacks` in that folder | Imported word packs, which can contain names |
 | `recordings` in that folder | Live recordings while they run, and unfinished ones until you recover or discard them |
 | `search` in that folder | A copy of what was said in every searched project, so searching is fast, and the list of folders to search. A project that is deleted leaves it at the next look |

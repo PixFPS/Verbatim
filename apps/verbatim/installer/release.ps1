@@ -41,7 +41,7 @@ $allowed = '^(' + (@(
     '\.cargo/(config\.toml|local\.example\.toml|whisper-vulkan\.cmake)|(check-public|pin)\.ps1'
     '\.gitattributes|\.gitignore|SECURITY\.md|LICENSE|README\.md|Cargo\.(lock|toml)|\.github/workflows/[\w-]+\.yml'
     'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|logos/[\w-]+\.png|verbatim\.ico)|(src|tests)/[\w/-]+\.rs|installer/(Verbatim\.iss|(notices|release)\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
-    'build-support/(Cargo\.toml|installer\.iss|windows\.rs)'
+    'build-support/(Cargo\.toml|installer\.iss|(names|windows)\.rs)'
 ) -join '|') + ')$'
 foreach ($path in $tracked) {
     if ($path -cnotmatch $allowed) {
@@ -73,6 +73,8 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
 ) -join [char]31
 # The same for C++: Whisper's messages name its source files. The compiler reads this variable.
 $env:CL = "`"/d1trimfile:$env:USERPROFILE`" $env:CL"
+# Lists the functions of the app, for its crash reports.
+$env:LINK_MAP = Join-Path $env:CARGO_TARGET_DIR 'verbatim.map'
 cargo build --release --locked
 if ($LASTEXITCODE) { throw 'Release build failed.' }
 if (!$SkipTests) {
@@ -106,6 +108,19 @@ if (($dml.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
     $dmlHash -ne '9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1') {
     $signature = Get-AuthenticodeSignature -LiteralPath $dml.FullName
     throw "dist\DirectML.dll is not the pinned DirectML runtime (SHA-256 $dmlHash, $($dml.Length) bytes, signature $($signature.Status): $($signature.SignerCertificate.Subject))."
+}
+# The names of its functions go behind the program. Then a crash on purpose has to leave a report with one.
+cargo run --release --locked -p verbatim-build --example names -- $env:LINK_MAP dist\Verbatim.exe
+if ($LASTEXITCODE) { throw 'The names of the functions could not be added.' }
+$dataBefore = $env:VERBATIM_DATA_DIR
+$env:VERBATIM_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) "crash-check-$([guid]::NewGuid().ToString('n'))"
+try {
+    foreach ($how in 'native', 'look') { Start-Process -FilePath dist\Verbatim.exe -ArgumentList '--smoke-crash', $how -WindowStyle Hidden -Wait }
+    $report = "$(Get-Content -Raw (Join-Path $env:VERBATIM_DATA_DIR 'logs\crash-*.txt'))"
+    if ($report -cnotmatch '(?m)^  verbatim::crash::crash_on_purpose  \(app\+0x') { throw 'A crash of the packaged executable leaves no readable report.' }
+} finally {
+    Remove-Item -LiteralPath $env:VERBATIM_DATA_DIR -Recurse -Force -ErrorAction Ignore
+    $env:VERBATIM_DATA_DIR = $dataBefore
 }
 & $Compiler installer\Verbatim.iss
 if ($LASTEXITCODE) { throw 'Inno Setup failed.' }

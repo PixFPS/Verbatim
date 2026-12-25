@@ -257,6 +257,11 @@ pub struct VerbatimApp {
     watch_problem: Option<String>,
     /// How many recordings came into the watched folder while the app was closed.
     arrived: usize,
+    /// About a crash of the last run, until someone answers.
+    crash_report: Option<PathBuf>,
+    crash_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    /// Which page is open, for a report about a crash of this run.
+    page: crate::crash::Doing,
     bars: bars::Bars,
     player: AudioPlayer,
     recorder: LiveRecorder,
@@ -510,7 +515,16 @@ impl VerbatimApp {
             settings.check_for_updates = choice;
             let _ = storage.save_settings(&settings);
         }
-        // Skipped for screenshot runs.
+        // Both are skipped for screenshot runs.
+        let crash_rx = (screenshot_path.is_none() && !headless).then(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = cc.egui_ctx.clone();
+            let _ = std::thread::Builder::new().name("crash-report".into()).spawn(move || {
+                let _ = tx.send(crate::crash::unanswered());
+                ctx.request_repaint();
+            });
+            rx
+        });
         let update_rx = spec()
             .update_feed
             .filter(|_| settings.check_for_updates && screenshot_path.is_none() && !headless)
@@ -555,6 +569,9 @@ impl VerbatimApp {
             worker,
             watch_problem: None,
             arrived: 0,
+            crash_report: None,
+            crash_rx,
+            page: crate::crash::doing("Page"),
             bars: Default::default(),
             player,
             recorder: LiveRecorder::new(),
@@ -1911,6 +1928,11 @@ impl eframe::App for VerbatimApp {
             crate::set_native_window_icons(frame);
             closing::watch_shutdown(frame);
             self.native_icons_set = true;
+        }
+        self.page.step(&format!("{:?}{}", self.tab, if self.recorder.active { ", recording" } else { "" }));
+        if let Some(Ok(report)) = self.crash_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.crash_rx = None;
+            self.crash_report = report;
         }
         self.poll_worker_events(ctx);
         self.poll_behind(Some(ctx));

@@ -145,6 +145,9 @@ fn session(dir: &std::path::Path, size: egui::Vec2, scale: f32, tab: ActiveTab, 
         deleting: false,
         watch_problem: None,
         arrived: 0,
+        crash_report: None,
+        crash_rx: None,
+        page: crate::crash::doing("Page"),
         bars: Default::default(),
         update_rx: None,
         nvidia_rx: None,
@@ -597,6 +600,10 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
         ("update-banner", AddAudio, false, |s| {
             s.app.update_available =
                 Some(crate::update::UpdateInfo { version: "9.9.9".into(), url: "https://example.com".into() });
+            s.settle();
+        }),
+        ("crashed", AddAudio, false, |s| {
+            s.app.crash_report = Some(crate::stage::example("crash.new.txt"));
             s.settle();
         }),
         ("update-downloading", Transcribe, false, |s| {

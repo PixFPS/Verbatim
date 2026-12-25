@@ -41,6 +41,30 @@ pub(crate) fn copy(text: String) -> bool {
     !is_the_app() || arboard::Clipboard::new().is_ok_and(|mut clipboard| clipboard.set_text(text).is_ok())
 }
 
+/// A number in the registry, if it is there.
+pub(crate) fn registry_number(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<u32> {
+    use windows::core::HSTRING;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let (mut value, mut len) = (0u32, 4u32);
+    let rc = unsafe {
+        RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut value as *mut u32).cast(), &mut len)
+    };
+    (rc == 0).then_some(value)
+}
+
+/// A text in the registry, if it is there.
+pub(crate) fn registry_text(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let (mut text, mut len) = ([0u16; 256], 512u32);
+    let rc = unsafe {
+        RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut len)
+    };
+    (rc == 0).then(|| String::from_utf16_lossy(&text[..(len as usize / 2).saturating_sub(1)]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

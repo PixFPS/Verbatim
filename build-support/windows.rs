@@ -69,6 +69,15 @@ pub fn load_only_own_libraries() {
     }
 }
 
+/// With `LINK_MAP` set to a file, the linker lists there where each function of the app is. The
+/// release script puts those names into the app, for its crash reports (see `names.rs`).
+pub fn list_functions() {
+    println!("cargo:rerun-if-env-changed=LINK_MAP");
+    if let Ok(map) = std::env::var("LINK_MAP") {
+        println!("cargo:rustc-link-arg-bins=/MAP:{map}");
+    }
+}
+
 /// Workaround for ort-sys 2.0.0-rc.15 on newer Cargo versions: it waits for DirectML.dll in
 /// `deps`, a folder Cargo no longer makes, so every build would compile the engine and the
 /// app again. With the folder there, an unchanged build has nothing to do.
