@@ -178,6 +178,8 @@ cargo test --release --locked --workspace
 cargo build --release --locked -p verbatim
 ```
 
+The tests that need models, a graphics card, FFmpeg, sound or the internet are left out. `./slow-tests.ps1` runs them with the models Verbatim installed, and says what could not run and why.
+
 To compare two builds, start each with its own data folder, one at a time. Verbatim then keeps separate settings, queue, projects, models and logs, and names the folder in its window title:
 
 ```powershell

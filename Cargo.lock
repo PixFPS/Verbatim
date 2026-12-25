@@ -4076,7 +4076,7 @@ dependencies = [
 [[package]]
 name = "speech-core"
 version = "0.1.0"
-source = "git+https://github.com/PixFPS/speech-core?rev=7fdec6f8e820eefb8e13f5e43d3a67a9ada7e4c0#7fdec6f8e820eefb8e13f5e43d3a67a9ada7e4c0"
+source = "git+https://github.com/PixFPS/speech-core?rev=9b32c6d8f5001e380f938154f272a6c3eef521ac#9b32c6d8f5001e380f938154f272a6c3eef521ac"
 dependencies = [
  "anyhow",
  "chrono",

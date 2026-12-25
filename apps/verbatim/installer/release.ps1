@@ -38,7 +38,7 @@ if ($LASTEXITCODE -ne 0 -or !$tracked.Count) { throw 'No Git index found.' }
 git -C $root diff --quiet
 if ($LASTEXITCODE -ne 0) { throw 'Review and stage source edits before packaging.' }
 $allowed = '^(' + (@(
-    '\.cargo/(config\.toml|local\.example\.toml|whisper-vulkan\.cmake)|(check-public|pin)\.ps1'
+    '\.cargo/(config\.toml|local\.example\.toml|whisper-vulkan\.cmake)|(check-public|pin|slow-tests)\.ps1'
     '\.gitattributes|\.gitignore|SECURITY\.md|LICENSE|README\.md|Cargo\.(lock|toml)|\.github/workflows/[\w-]+\.yml'
     'apps/verbatim/(THIRD-PARTY-NOTICES|assets/fonts/OFL\.txt|Cargo\.toml|build\.rs|assets/(fonts/[\w-]+\.ttf|logos/[\w-]+\.png|verbatim\.ico)|(src|tests)/[\w/-]+\.rs|installer/(Verbatim\.iss|(notices|release)\.ps1)|docs/(logo|screenshots/[\w-]+)\.png)'
     'build-support/(Cargo\.toml|installer\.iss|(names|windows)\.rs)'

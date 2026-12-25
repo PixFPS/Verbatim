@@ -1450,6 +1450,15 @@ fn failed_job_removes_only_its_partial_output() -> Result<()> {
     Ok(())
 }
 
+/// A Whisper model in SPEECH_MODELS_DIR, the offered ones first.
+#[cfg(test)]
+fn installed_whisper() -> String {
+    use crate::models::{catalog, is_model_installed, AsrBackend, OFFERED_MODEL_IDS};
+    let mut all = catalog();
+    all.sort_by_key(|m| OFFERED_MODEL_IDS.iter().position(|id| *id == m.id).unwrap_or(usize::MAX));
+    all.into_iter().find(|m| m.backend == Some(AsrBackend::WhisperCpp) && is_model_installed(m)).expect("a Whisper model in SPEECH_MODELS_DIR").id.into()
+}
+
 #[test]
 #[ignore = "requires installed Whisper model and VERBATIM_TEST_WAV"]
 fn watched_job_preserves_project_and_numbers_its_exports() -> Result<()> {
@@ -1461,7 +1470,7 @@ fn watched_job_preserves_project_and_numbers_its_exports() -> Result<()> {
     let settings = AppSettings::default();
     let mut job = TranscriptionJobRecord::new("test".into(), input.to_string_lossy().into_owned(), &settings);
     job.backend = crate::models::AsrBackend::WhisperCpp;
-    job.model_id = "whisper-distil-large-v3".into();
+    job.model_id = installed_whisper();
     job.diarize = false;
     job.use_vad = false;
     let (tx, _rx) = crossbeam_channel::unbounded();
@@ -1495,7 +1504,7 @@ fn unicode_paths_and_device_name_titles_transcribe_and_reopen() -> Result<()> {
     let settings = AppSettings::default();
     let mut job = TranscriptionJobRecord::new("con".into(), input.to_string_lossy().into_owned(), &settings);
     job.backend = crate::models::AsrBackend::WhisperCpp;
-    job.model_id = "whisper-distil-large-v3".into();
+    job.model_id = installed_whisper();
     job.diarize = true;
     let (tx, _rx) = crossbeam_channel::unbounded();
     let (finished, path) = execute_transcription_job(
@@ -1617,7 +1626,7 @@ fn tiny_and_silent_recordings_finish_cleanly() -> Result<()> {
         for (diarize, vad) in [(true, true), (false, false), (false, true), (true, false)] {
             let mut job = TranscriptionJobRecord::new(name.into(), input.to_string_lossy().into_owned(), &settings);
             job.backend = crate::models::AsrBackend::WhisperCpp;
-    job.model_id = "whisper-distil-large-v3".into();
+            job.model_id = installed_whisper();
             job.diarize = diarize;
             job.use_vad = vad;
             let (tx, _rx) = crossbeam_channel::unbounded();
