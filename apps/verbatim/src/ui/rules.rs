@@ -177,6 +177,8 @@ mod tests {
             "mod.rs: let old = fs::read_to_string(&path).unwrap().replace(", "mod.rs: assert_eq!(loaded.audio_sources[\"audio\"]", "settings_tests.rs: s.folder_watch.input_dir =",
             "settings_tests.rs: s.folder_watch.output_dir =", "settings_tests.rs: assert_eq!((s.folder_watch.enabled", "exports.rs: \"]]>\", \"<!--\"",
             "rules.rs: (\"c.rs\", \"let a", "rules.rs: (\"target/d.rs\"", "rules.rs: \"c.rs: let a",
+            // On GitHub's own machine, which is thrown away after each build.
+            "release.yml: Install-VerifiedTool 'https://github.com/jrsoftware/", "release.yml: ./apps/verbatim/installer/release.ps1 -SkipTests -Compiler ",
         ];
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(paths_in_a_drives_root(&repository, &fine), [""; 0], "use a temporary folder, or stage::example in a test");
