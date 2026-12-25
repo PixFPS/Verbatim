@@ -428,6 +428,10 @@ fn keep_unknown(new: &mut Value, old: Value) {
     }
 }
 
+fn is_busy(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code) == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 /// Only real damage moves the file aside; a locked or unreadable database is left alone.
 fn is_damaged(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
@@ -471,7 +475,16 @@ impl Storage {
         // After a crash the newest changes are in the -wal file. SQLite deletes it on finding
         // the database damaged, so it is read first.
         let log = std::fs::read(side(db_path, "-wal")).ok().filter(|log| !log.is_empty());
-        match Self::open_raw(db_path) {
+        // SQLite itself doesn't wait for another program at every step, such as while it starts
+        // the log.
+        let start = std::time::Instant::now();
+        let opened = loop {
+            match Self::open_raw(db_path) {
+                Err(e) if is_busy(&e) && start.elapsed().as_secs() < 5 => std::thread::sleep(std::time::Duration::from_millis(20)),
+                done => break done,
+            }
+        };
+        match opened {
             Ok(store) => Ok(store),
             Err(first) if db_path.is_file() && is_damaged(&first) => {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
@@ -914,6 +927,22 @@ fn a_damaged_database_keeps_its_log() -> Result<()> {
         .find(|p| p.to_string_lossy().contains(".damaged-") && p.to_string_lossy().ends_with("-wal"));
     assert_eq!(std::fs::read(kept.expect("the log is gone"))?, b"the latest changes");
     Ok(())
+}
+
+/// One of two that opened it at the same moment got "database is locked", which ends the start.
+#[test]
+fn several_can_open_the_database_at_once() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, ready) = (dir.path().join("v.sqlite"), std::sync::Barrier::new(4));
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| {
+                ready.wait();
+                Storage::open_at(&db).map(|_| ()).map_err(|e| format!("{e:#}"))
+            })).collect();
+            all.into_iter().for_each(|one| assert_eq!(one.join().unwrap(), Ok(())));
+        });
+    }
 }
 
 #[cfg(test)]
