@@ -176,10 +176,11 @@ mod tests {
             "file.rs: \"words\":[{", "spec.rs: let a = VERBATIM.mutex_name_for", "spec.rs: let b = VERBATIM.mutex_name_for", "spec.rs: assert_eq!(a, VERBATIM.mutex_name_for",
             "mod.rs: let old = fs::read_to_string(&path).unwrap().replace(", "mod.rs: assert_eq!(loaded.audio_sources[\"audio\"]", "settings_tests.rs: s.folder_watch.input_dir =",
             "settings_tests.rs: s.folder_watch.output_dir =", "settings_tests.rs: assert_eq!((s.folder_watch.enabled", "exports.rs: \"]]>\", \"<!--\"",
+            "rules.rs: (\"c.rs\", \"let a", "rules.rs: (\"target/d.rs\"", "rules.rs: \"c.rs: let a",
         ];
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(paths_in_a_drives_root(&repository, &fine), [""; 0], "use a temporary folder, or stage::example in a test");
-        assert_eq!(paths_in_a_drives_root(engine_source(), &[]), [""; 0], "use a temporary folder");
+        assert_eq!(paths_in_a_drives_root(engine_source(), &["errors.rs: for start in"]), [""; 0], "use a temporary folder");
         // What it was written for, and what it lets through.
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("target")).unwrap();
