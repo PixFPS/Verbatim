@@ -8,8 +8,7 @@ use crate::spec::{spec, UpdateFeed};
 use anyhow::{anyhow, Context, Result};
 use speech_core::errors::explain;
 use speech_core::http;
-use speech_core::models::download::sha256_of;
-use std::io::Write;
+use speech_core::models::download::{download_file, sha256_of};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
@@ -129,45 +128,25 @@ fn download_installer(feed: &UpdateFeed, version: &str, on_progress: impl Fn(Opt
         .ok_or_else(|| anyhow!("The release has no checksum for {name}"))?
         .to_owned();
 
-    // The client's 30-second default limits each read, not the whole download.
-    let mut response = http::send(client.get(feed.download_url(version, &name)), &go)?.ok()?;
-    let total = response.length;
-    if total.is_some_and(|t| t > MAX_INSTALLER_BYTES) {
-        return Err(anyhow!("The installer is unexpectedly large"));
-    }
     let dir = feed.download_dir();
     std::fs::create_dir_all(&dir)?;
     remove_old_installers(feed, &dir, &name);
     let path = dir.join(&name);
-    let saved = (|| -> Result<()> {
-        let mut file = std::fs::File::create(&path)?;
-        let mut done = 0u64;
-        while let Some(data) = response.next(&go)? {
-            done += data.len() as u64;
-            if done > MAX_INSTALLER_BYTES {
-                return Err(anyhow!("The installer is unexpectedly large"));
-            }
-            file.write_all(&data).context("Could not save the installer")?;
-            on_progress(total.map(|t| done as f32 / t.max(1) as f32));
-        }
-        file.sync_all()?;
-        drop(file);
-        crate::models::download::verify_sha256(&path, &expected)
-    })();
-    if let Err(e) = saved {
-        // Never leave a partial or unverified installer behind.
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
+    // The client's 30-second default limits each read, not the whole download.
+    let url = feed.download_url(version, &name);
+    download_file(&client, &url, &path, &expected, MAX_INSTALLER_BYTES, &go, |done, total| {
+        on_progress(total.map(|t| done as f32 / t.max(1) as f32));
+    })?;
     Ok((path, expected))
 }
 
-/// Each update leaves its installer in the temp folder; keep only the one being fetched.
+/// Each update leaves its installer in the temp folder; keep only the one being fetched, and
+/// what an interrupted download of it left.
 fn remove_old_installers(feed: &UpdateFeed, dir: &std::path::Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name != keep && name.starts_with(&format!("{}-Setup-", feed.installer_prefix)) && name.ends_with("-x64.exe") {
+        if !name.starts_with(keep) && name.starts_with(&format!("{}-Setup-", feed.installer_prefix)) && name.contains("-x64.exe") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -179,13 +158,13 @@ const FEED: UpdateFeed = UpdateFeed { repo: "PixFPS/Verbatim", installer_prefix:
 #[test]
 fn old_update_installers_are_cleared() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["Verbatim-Setup-0.1.8-x64.exe", "Verbatim-Setup-0.1.9-x64.exe", "Verbatim-Setup-0.1.10-x64.exe", "notes.txt"] {
+    for name in ["Verbatim-Setup-0.1.8-x64.exe", "Verbatim-Setup-0.1.9-x64.exe.0.part", "Verbatim-Setup-0.1.9-x64.exe.0.part.json", "Verbatim-Setup-0.1.10-x64.exe", "Verbatim-Setup-0.1.10-x64.exe.1.part", "notes.txt"] {
         std::fs::write(dir.path().join(name), b"x").unwrap();
     }
     remove_old_installers(&FEED, dir.path(), "Verbatim-Setup-0.1.10-x64.exe");
     let mut left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     left.sort();
-    assert_eq!(left, ["Verbatim-Setup-0.1.10-x64.exe", "notes.txt"]);
+    assert_eq!(left, ["Verbatim-Setup-0.1.10-x64.exe", "Verbatim-Setup-0.1.10-x64.exe.1.part", "notes.txt"]);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
