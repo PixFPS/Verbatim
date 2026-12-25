@@ -1,4 +1,4 @@
-use crate::audio::{extract_track_to_wav, write_wav_16k, TARGET_SAMPLE_RATE};
+use crate::audio::{decode_audio_checked, write_wav_16k, TARGET_SAMPLE_RATE};
 use crate::diarize::{DEFAULT_VOICE_DISTANCE, cluster_from_cache, diarize_audio, one_voice, group_words_with_speakers, DiarizeCache};
 use crate::engines::{transcribe_audio, TranscriptionConfig};
 use speech_core::errors::explain;
@@ -588,6 +588,49 @@ fn run_tracks<T: Send>(
     results.into_inner().into_iter().collect::<Option<_>>().ok_or_else(|| anyhow!("Canceled"))
 }
 
+/// Saves a track's audio while `work` goes on. That stops when this fails, and the error is the
+/// one of saving.
+fn while_saving<T>(wav: &Path, samples: &[f32], stop: &AtomicBool, work: impl FnOnce(Arc<AtomicBool>) -> Result<T>) -> Result<T> {
+    let halt = Arc::new(AtomicBool::new(false));
+    let (working, over) = std::sync::mpsc::channel::<()>();
+    thread::scope(|s| {
+        let _working = working; // Gone when this ends in any way.
+        let saving = s.spawn(|| write_wav_16k(wav, samples).inspect_err(|_| halt.store(true, Ordering::Relaxed)));
+        let watched = &halt;
+        s.spawn(move || {
+            while over.recv_timeout(std::time::Duration::from_millis(20)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                if stop.load(Ordering::Relaxed) {
+                    watched.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        let done = work(halt.clone());
+        saving.join().unwrap()?;
+        done
+    })
+}
+
+#[test]
+fn a_track_stops_when_its_audio_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wav, go) = (dir.path().join("mic.wav"), AtomicBool::new(false));
+    let until_told = |stop: Arc<AtomicBool>| -> Result<()> {
+        for _ in 0..500 {
+            anyhow::ensure!(!stop.load(Ordering::Relaxed), "Canceled");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    assert_eq!(while_saving(&wav, &[0.1; 1600], &go, |_| Ok(5)).unwrap(), 5);
+    assert_eq!(crate::audio::decode_wav_to_16k_mono(&wav).unwrap().len(), 1600);
+    assert_eq!(while_saving(&wav, &[0.1; 1600], &AtomicBool::new(true), until_told).unwrap_err().to_string(), "Canceled");
+    // A folder in its place.
+    std::fs::create_dir(dir.path().join("call.wav")).unwrap();
+    let error = while_saving(&dir.path().join("call.wav"), &[0.1; 1600], &go, until_told).unwrap_err();
+    assert_ne!(error.to_string(), "Canceled");
+    assert!(std::panic::catch_unwind(|| while_saving(&wav, &[0.1; 1600], &go, |_| -> Result<()> { panic!("on purpose") })).is_err());
+}
+
 #[test]
 fn tracks_run_together_and_come_back_in_order() {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -691,6 +734,8 @@ fn execute_transcription_job(
     let at_once = speech_core::compute::tracks_at_once(job.backend, settings.use_gpu);
     #[cfg(test)]
     let at_once = AT_ONCE.get().unwrap_or(at_once);
+    // Loads the model while the audio is still being read. The tracks share it.
+    let ready = crate::engines::prepare(&cfg, tracks.len());
     let shown = parking_lot::Mutex::new(vec![(0.0_f32, String::new()); tracks.len()]);
     let done = run_tracks(tracks.len(), at_once, &cancel, |position, stop| {
         let (index, source) = &tracks[position];
@@ -705,11 +750,12 @@ fn execute_transcription_job(
         anyhow::ensure!(!stop.load(Ordering::Relaxed), "Canceled");
         progress(0.0, "Extracting audio…");
         let wav = project_folder.join(format!("{source}.wav"));
-        let read = recording::read_from(&src, recording.as_ref(), |src| extract_track_to_wav(src, *index, &wav, &settings.ffmpeg_override));
+        let read = recording::read_from(&src, recording.as_ref(), |src| decode_audio_checked(src, *index, &settings.ffmpeg_override));
         let audio = match read.map(|(audio, _)| audio) {
             // A recorder can leave a track it never used empty. The others still count.
             Err(e) if tracks.len() > 1 && e.is::<crate::audio::NoAudio>() => {
                 progress(1.0, "No audio");
+                crate::engines::track_is_recognized();
                 return Ok(None);
             }
             audio => audio?,
@@ -729,12 +775,14 @@ fn execute_transcription_job(
             cpu_threads: settings.cpu_threads,
             use_gpu: settings.use_gpu,
         };
-        let out = process_track(&samples, &cfg, &opts, &project_folder, source, stop.clone(), |p, s| {
-            progress(0.1 + 0.9 * p, s)
+        let out = while_saving(&wav, &samples, stop, |stop| {
+            process_track(&samples, &cfg, &opts, &project_folder, source, stop, |p, s| progress(0.1 + 0.9 * p, s))
         })?;
         progress(1.0, "Done");
         Ok(Some((samples.len() as f64 / TARGET_SAMPLE_RATE as f64, wav, audio.warning, out)))
     })?;
+    // Frees the graphics card.
+    drop(ready);
     anyhow::ensure!(done.iter().any(Option::is_some), "There is no audio in the chosen tracks of {}", src.display());
     for (position, ((index, source), done)) in tracks.iter().zip(done).enumerate() {
         let Some((secs, wav, problem, out)) = done else {
