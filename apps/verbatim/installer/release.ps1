@@ -1,7 +1,6 @@
 #requires -Version 7.0
 param(
-    # Short, because the build of Whisper fails in a folder of more than 75 characters. Never in
-    # the root of a drive.
+    # Short, because Whisper's build makes long paths in it. Never in the root of a drive.
     [string]$TargetDir = "$env:USERPROFILE\Projects\_builds\vt",
     [switch]$CheckOnly,
     # Only where the same commit is tested beside it, as in release.yml.
