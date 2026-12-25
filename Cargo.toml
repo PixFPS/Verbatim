@@ -4,7 +4,7 @@ members = ["build-support", "apps/verbatim"]
 
 # speech-core is pinned to one commit. Move it with ./pin.ps1.
 [workspace.dependencies]
-speech-core = { git = "https://github.com/PixFPS/speech-core", rev = "94327e3b04d04cbbab585546801643e786fc8e96", default-features = false }
+speech-core = { git = "https://github.com/PixFPS/speech-core", rev = "854fd8c7b31b1c9964c892a12a260424a15f43ce", default-features = false }
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
