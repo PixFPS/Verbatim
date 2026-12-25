@@ -4,7 +4,7 @@ use egui::{Key, Modifiers};
 
 fn pack(id: &str, name: &str, words: Vec<speech_core::wordpacks::PackWord>) -> crate::wordpacks::PackFile {
     let pack = speech_core::wordpacks::WordPack { name: name.into(), words, ..Default::default() };
-    crate::wordpacks::PackFile { id: id.into(), path: format!("C:\\Example\\{id}.json").into(), pack: Ok(pack) }
+    crate::wordpacks::PackFile { id: id.into(), path: crate::stage::example(&format!("{id}.json")), pack: Ok(pack) }
 }
 
 /// Word packs that aren't in any folder.
@@ -212,7 +212,7 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
 #[test]
 fn escape_closes_a_list_before_its_dialog() {
     let (_dir, mut s) = open(ActiveTab::AddAudio, false);
-    s.app.new_job_dialogs.push_back(NewTranscriptionDialog::open_for_files(vec!["C:\\Example\\bread.wav".into()], &s.app.settings));
+    s.app.new_job_dialogs.push_back(NewTranscriptionDialog::open_for_files(vec![crate::stage::example("bread.wav")], &s.app.settings));
     s.settle();
     tab_to(&mut s, "Language");
     s.press(Key::Enter, Modifiers::NONE);

@@ -87,6 +87,50 @@ pub fn waits_on_the_windows_thread(folder: &Path, also: &[&str], apart: &[&str],
     found
 }
 
+/// Places in the files of a repository that name something in the root of a drive, tests and
+/// scripts included. Whoever builds or tests this wants nothing there. A test names its files
+/// with `stage::example`. In Rust only a text that begins with such a path counts.
+#[doc(hidden)]
+pub fn paths_in_a_drives_root(repository: &Path, fine: &[&str]) -> Vec<String> {
+    const THERE_ANYWAY: [&str; 5] = ["Windows", "Users", "Program Files", "Program Files (x86)", "VulkanSDK"];
+    fn look(folder: &Path, top: bool, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            if path.is_dir() {
+                // What Git ignores or keeps for itself.
+                if !["target", "dist", ".git"].contains(&name.as_str()) && !(top && ["models", "projects", "data"].contains(&name.as_str())) {
+                    look(&path, false, found);
+                }
+                continue;
+            }
+            let rust = name.ends_with(".rs");
+            if !rust && ![".ps1", ".yml", ".iss", ".cmake", ".toml", ".md"].iter().any(|end| name.ends_with(end)) {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let there = line.match_indices(':').any(|(at, _)| {
+                    let mut before = line[..at].chars().rev();
+                    let drive = before.next().is_some_and(|c| c.is_ascii_alphabetic());
+                    let begins = before.next().is_none_or(|c| if rust { c == '"' } else { !c.is_alphanumeric() });
+                    let after = &line[at + 1..];
+                    let rest = after.trim_start_matches(['\\', '/']);
+                    let known = THERE_ANYWAY.iter().any(|known| rest.strip_prefix(known).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric())));
+                    drive && begins && rest.len() < after.len() && !after.starts_with("//") && rest.starts_with(|c: char| c.is_alphanumeric() || "{_$".contains(c)) && !known
+                });
+                if there {
+                    found.push(format!("{name}: {}", line.trim()));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    look(repository, true, &mut found);
+    let gone: Vec<_> = fine.iter().filter(|fine| !found.iter().any(|line| line.starts_with(**fine))).map(|fine| format!("gone, so it is no exception any more: {fine}")).collect();
+    found.retain(|line| !fine.iter().any(|fine| line.starts_with(fine)));
+    found.extend(gone);
+    found
+}
+
 /// Where the engine's source is: beside the apps in a shared workspace, or where Cargo keeps the
 /// pinned commit.
 #[cfg(test)]
@@ -121,6 +165,38 @@ mod tests {
         found.extend(numbers_with_a_fixed_word(engine_source()));
         found.retain(|line| !fine.iter().any(|f| line.contains(f)));
         assert_eq!(found, [""; 0], "use components::count");
+    }
+
+    /// The release script built in a folder in the root of C:, and window tests saved there.
+    #[test]
+    fn nothing_is_put_in_the_root_of_a_drive() {
+        // Only read as text: no file has these names.
+        let fine = [
+            "lib.rs: let args = [\"--tab=review\"", "lib.rs: assert_eq!(launch_paths(args", "lib.rs: std::fs::write(&file, \"C:\\\\", "lib.rs: Ok(mut f) => { f.write_all(format!(",
+            "file.rs: \"words\":[{", "spec.rs: let a = VERBATIM.mutex_name_for", "spec.rs: let b = VERBATIM.mutex_name_for", "spec.rs: assert_eq!(a, VERBATIM.mutex_name_for",
+            "mod.rs: let old = fs::read_to_string(&path).unwrap().replace(", "mod.rs: assert_eq!(loaded.audio_sources[\"audio\"]", "settings_tests.rs: s.folder_watch.input_dir =",
+            "settings_tests.rs: s.folder_watch.output_dir =", "settings_tests.rs: assert_eq!((s.folder_watch.enabled", "exports.rs: \"]]>\", \"<!--\"",
+        ];
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(paths_in_a_drives_root(&repository, &fine), [""; 0], "use a temporary folder, or stage::example in a test");
+        assert_eq!(paths_in_a_drives_root(engine_source(), &[]), [""; 0], "use a temporary folder");
+        // What it was written for, and what it lets through.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("target")).unwrap();
+        for (name, text) in [
+            ("a.ps1", "[string]$TargetDir = 'C:\\build-here',\n$env:SDK = 'C:\\VulkanSDK\\1.4'\n$x = \"$env:TEMP\\a\"\nGet-Item HKCU:\\Software"),
+            ("b.yml", "run: tool /DIR=D:\\tool\nurl: https://example.com/a"),
+            ("c.rs", "let a = \"C:\\\\Example\\\\a.wav\";\nlet b = r\"D:\\x\";\nlet c = format!(\"C:/{n}\");\nlet d = r\"C:\\Windows\\Fonts\";\nlet e = \"Can't reach C:\\\\Example.\";"),
+            ("target/d.rs", "\"C:\\\\built\""),
+        ] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let mut found = paths_in_a_drives_root(dir.path(), &[]);
+        found.sort();
+        assert_eq!(found, [
+            "a.ps1: [string]$TargetDir = 'C:\\build-here',", "b.yml: run: tool /DIR=D:\\tool",
+            "c.rs: let a = \"C:\\\\Example\\\\a.wav\";", "c.rs: let b = r\"D:\\x\";", "c.rs: let c = format!(\"C:/{n}\");",
+        ]);
     }
 
     /// The window draws nothing while one of these waits for a drive or a program.

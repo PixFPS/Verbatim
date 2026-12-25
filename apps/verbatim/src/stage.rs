@@ -8,6 +8,12 @@ use std::fmt::Write as _;
 /// The window sizes and screen scales every page is drawn in.
 pub const SIZES: [(egui::Vec2, f32); 3] = [(vec2(960.0, 620.0), 1.0), (vec2(1380.0, 840.0), 1.0), (vec2(1380.0, 840.0), 1.5)];
 
+/// A file that a test only names. Some save after all, so it is in the temporary folder and never
+/// in the root of a drive.
+pub fn example(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("verbatim-example").join(name)
+}
+
 /// Runs the ignored test `test` of this program once for each part, which it finds in the
 /// variable `name`. Each gets a process of its own, a few at a time. Fails with what the parts
 /// that failed said.

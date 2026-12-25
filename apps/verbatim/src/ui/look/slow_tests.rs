@@ -98,16 +98,17 @@ fn an_api_profile_is_removed_after_a_question() {
 #[test]
 fn leaving_the_page_keeps_the_typed_folder() {
     let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out").display().to_string();
     let mut s = session(dir.path(), vec2(1380.0, 2200.0), 1.0, ActiveTab::Settings, false);
     s.settle();
     let label = s.find("Output Folder");
     s.click(pos2(label.x + 300.0, label.y));
-    s.step(vec![egui::Event::Text("C:\\Example\\out".into())], vec![]);
+    s.step(vec![egui::Event::Text(out.clone())], vec![]);
     s.step(vec![], vec![]);
     assert_eq!(s.app.settings.folder_watch.output_dir, "");
     s.app.tab = ActiveTab::Export;
     s.settle();
-    assert_eq!(s.app.settings.folder_watch.output_dir, "C:\\Example\\out");
+    assert_eq!(s.app.settings.folder_watch.output_dir, out);
 }
 
 /// An extension saves beside the project by itself. On a slow drive that would leave a file behind.

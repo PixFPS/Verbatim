@@ -82,7 +82,7 @@ fn late() -> Vec<(&'static str, ActiveTab, bool, Vec<(&'static str, Act)>)> {
                 s.app.watch_problem = Some("Can't reach C:\\Example\\Incoming.".into());
             }),
             ("a job is done", |s| for job in &mut s.app.jobs {
-                (job.status, job.project_path) = (JobStatus::Completed, Some(format!("C:\\Example\\{}.verbatim.json", job.id)));
+                (job.status, job.project_path) = (JobStatus::Completed, Some(crate::stage::example(&format!("{}.verbatim.json", job.id)).display().to_string()));
             }),
         ]),
         ("projects", Transcribe, false, vec![

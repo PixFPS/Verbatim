@@ -347,7 +347,7 @@ impl KnownVoices {
             std::thread::sleep(Duration::from_millis(20));
         })));
         self.error = problem.map(String::from);
-        self.left = (0..left).map(|n| Left { id: n.to_string(), fresh: false, tried: true, voice: None, places: vec![(format!("C:\\Example\\calls {n}").into(), 0)] }).collect();
+        self.left = (0..left).map(|n| Left { id: n.to_string(), fresh: false, tried: true, voice: None, places: vec![(crate::stage::example(&format!("calls {n}")), 0)] }).collect();
         // They stay for as long as the test looks.
         self.next = (Instant::now() + Duration::from_secs(3600), follow::EVERY);
     }

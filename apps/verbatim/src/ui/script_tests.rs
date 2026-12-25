@@ -45,7 +45,7 @@ fn fill(s: &mut Session, which: usize) {
         for (i, row) in p.rows.iter_mut().enumerate() {
             row.text = lines[i % lines.len()].into();
         }
-        p.path = Some(format!("C:\\Example\\{title}.verbatim.json").into());
+        p.path = p.path.take().map(|old| old.with_file_name(format!("{title}.verbatim.json")));
     }
     for (i, job) in s.app.jobs.iter_mut().enumerate() {
         job.title = if i == 1 { names[1].into() } else { title.into() };

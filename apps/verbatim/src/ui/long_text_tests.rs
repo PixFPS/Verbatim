@@ -14,19 +14,20 @@ fn long_packs(text: &str) -> Vec<PackFile> {
     let word = PackWord { word: text.into(), sounds_like: vec!["Abc".repeat(80)], heard_as: vec!["abc def".into(); 40], context: text.into(), ..Default::default() };
     let pack = WordPack { name: text.into(), description: text.into(), words: vec![PackWord { word: "x".into(), context: "Last".into(), ..Default::default() }, word], ..Default::default() };
     vec![
-        PackFile { id: "damaged".into(), path: "C:\\Example\\damaged.json".into(), pack: Err(text.repeat(2)) },
-        PackFile { id: "long".into(), path: "C:\\Example\\long.json".into(), pack: Ok(pack) },
+        PackFile { id: "damaged".into(), path: crate::stage::example("damaged.json"), pack: Err(text.repeat(2)) },
+        PackFile { id: "long".into(), path: crate::stage::example("long.json"), pack: Ok(pack) },
     ]
 }
 
 /// Everything that a person or a file can name, with this text.
 fn fill(s: &mut Session, page: &str, text: &str) {
+    let folder = crate::stage::example(text);
     let app = &mut s.app;
     if let Some(p) = &mut app.workbench.project {
         p.title = text.into();
         p.names = vec![text.into(), text.into(), String::new(), "Bo".into()].into();
         p.rows[1].text = text.repeat(4);
-        p.path = Some(format!("C:\\Example\\{text}.verbatim.json").into());
+        p.path = p.path.take().map(|old| old.with_file_name(format!("{text}.verbatim.json")));
     }
     for job in &mut app.jobs {
         job.title = text.into();
@@ -39,11 +40,11 @@ fn fill(s: &mut Session, page: &str, text: &str) {
     app.settings.api_profiles = vec![ApiProfile { name: text.into(), base_url: format!("https://{text}.example.com/v1"), api_key: text.into(), model: text.into() }; 2];
     app.settings.default_mic_name = text.into();
     app.settings.default_initial_prompt = text.into();
-    app.settings.ffmpeg_override = format!("C:\\{text}\\ffmpeg.exe");
+    app.settings.ffmpeg_override = format!("{}\\ffmpeg.exe", folder.display());
     app.settings.folder_watch.enabled = true;
-    app.settings.folder_watch.input_dir = format!("C:\\{text}");
-    app.settings.folder_watch.output_dir = format!("C:\\{text}");
-    app.watch_problem = Some(format!("Can't reach C:\\{text}. Watching continues as soon as it is back."));
+    app.settings.folder_watch.input_dir = folder.display().to_string();
+    app.settings.folder_watch.output_dir = folder.display().to_string();
+    app.watch_problem = Some(format!("Can't reach {}. Watching continues as soon as it is back.", folder.display()));
     app.status_line = text.repeat(3);
     app.recorder_view.title = text.into();
     app.recorder_view.devices = vec![crate::audio::recorder::AudioInputDevice { name: text.into(), is_loopback: false }; 2];
@@ -64,7 +65,7 @@ fn fill(s: &mut Session, page: &str, text: &str) {
     }
     if let Some(dialog) = &mut app.confirm_delete {
         dialog.title = text.into();
-        dialog.file = dialog.file.is_some().then(|| format!("C:\\Example\\{text}.verbatim.json").into());
+        dialog.file = dialog.file.is_some().then(|| crate::stage::example(&format!("{text}.verbatim.json")));
         for name in dialog.stays.files.iter_mut().chain(&mut dialog.stays.other_project) {
             *name = format!("{text} {name}");
         }
@@ -73,14 +74,14 @@ fn fill(s: &mut Session, page: &str, text: &str) {
         dialog.title = text.into();
     }
     if let Some(damaged) = &mut app.damaged {
-        damaged.0 = format!("C:\\Example\\{text}.verbatim.json").into();
+        damaged.0 = crate::stage::example(&format!("{text}.verbatim.json"));
     }
     if app.url_dialog.open {
         app.url_dialog.url = format!("https://example.com/{text}");
         app.url_dialog.error = Some(text.into());
     }
     if let Some(dialog) = app.new_job_dialogs.front_mut() {
-        let file = |i: usize| PathBuf::from(format!("C:\\Example\\{text}{i}.wav"));
+        let file = |i: usize| crate::stage::example(&format!("{text}{i}.wav"));
         *dialog = NewTranscriptionDialog::open_for_files(if text == LONG { vec![file(1)] } else { vec![file(1), file(2)] }, &app.settings);
     }
     if page.starts_with("voices") && !["voices-empty", "voices-damaged", "voices-newer"].contains(&page) {
@@ -203,7 +204,7 @@ fn big_files_from_others_stay_quick() {
     let words = |count: usize| {
         let mut s = session(dir.path(), vec2(1380.0, 840.0), 1.0, ActiveTab::WordPacks, false);
         let words = (0..count).map(|i| PackWord { word: format!("Name{i}"), heard_as: vec![format!("nome {i}")], sounds_like: vec!["nay-m".into()], context: "Somebody".into(), ..Default::default() }).collect();
-        with_packs(&mut s, vec![PackFile { id: "big".into(), path: "C:\\Example\\big.json".into(), pack: Ok(WordPack { name: "Big".into(), words, ..Default::default() }) }]);
+        with_packs(&mut s, vec![PackFile { id: "big".into(), path: crate::stage::example("big.json"), pack: Ok(WordPack { name: "Big".into(), words, ..Default::default() }) }]);
         s.click_on("Show Words");
         (frame(&mut s), s)
     };

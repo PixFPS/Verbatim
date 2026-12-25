@@ -22,8 +22,8 @@ fn odd_values_open_every_page() {
         s.default_language = ["", "xx", "auto", "klingon"][round].into();
         s.word_packs = vec!["..\\..\\x".into(), "gone".into(), String::new()];
         s.folder_watch.enabled = true;
-        s.folder_watch.input_dir = ["", "C:\\no\\such", "\0", "\\\\?\\"][round].into();
-        s.last_project_path = Some("C:\\gone.verbatim.json".into());
+        s.folder_watch.input_dir = ["", dir.path().join("no\\such").to_str().unwrap(), "\0", "\\\\?\\"][round].into();
+        s.last_project_path = Some(dir.path().join("gone.verbatim.json").display().to_string());
         store.save_settings(&s).unwrap();
         drop(store);
         let ctx = egui::Context::default();

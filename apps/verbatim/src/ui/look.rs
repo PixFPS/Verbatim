@@ -69,7 +69,7 @@ fn example_jobs(settings: &AppSettings) -> Vec<TranscriptionJobRecord> {
         if status == JobStatus::Completed {
             job.stage = "Completed · 586 words fixed".into();
         }
-        job.project_path = (status == JobStatus::Completed).then(|| "C:\\Example\\bread.verbatim.json".into());
+        job.project_path = (status == JobStatus::Completed).then(|| crate::stage::example("bread.verbatim.json").display().to_string());
         job.error = (status == JobStatus::Failed).then(|| "The audio file could not be read because its header is damaged".into());
         jobs.push(job);
     }
@@ -497,7 +497,7 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
             s.scroll(pos2(700.0, 400.0), 100.0);
         }),
         ("dialog-new-looking", AddAudio, false, |s| {
-            let (dialog, go_on) = NewTranscriptionDialog::slow_for_files(vec!["C:\\Example\\bread.wav".into(), "C:\\Example\\cake.wav".into()], &s.app.settings);
+            let (dialog, go_on) = NewTranscriptionDialog::slow_for_files(vec![crate::stage::example("bread.wav"), crate::stage::example("cake.wav")], &s.app.settings);
             s.app.new_job_dialogs.push_back(dialog);
             s.keep = Some(Box::new(go_on));
             s.settle();
@@ -507,7 +507,7 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
             s.click(language);
         }),
         ("dialog-new", AddAudio, false, |s| {
-            let file = PathBuf::from("C:\\Example\\bread.wav");
+            let file = crate::stage::example("bread.wav");
             s.app.new_job_dialogs.push_back(NewTranscriptionDialog::open_for_files(vec![file], &s.app.settings));
             s.settle();
         }),
@@ -526,8 +526,8 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
         ("dialog-delete-long", Transcribe, false, |s| {
             s.app.confirm_delete = Some(PendingDelete {
                 title: "Bread Hour, Episode 12".into(),
-                file: Some("C:\\Example\\bread.verbatim.json".into()),
-                paths: vec!["C:\\Example\\bread.verbatim.json".into(), "C:\\Example\\bread.words.json".into()],
+                file: Some(crate::stage::example("bread.verbatim.json")),
+                paths: vec![crate::stage::example("bread.verbatim.json"), crate::stage::example("bread.words.json")],
                 stays: crate::project::Staying {
                     files: ["mic.wav", "mic.words.json", "track_1.wav", "bread.version-2.verbatim.json"].map(String::from).to_vec(),
                     other_project: Some("bread.version-2.verbatim.json".into()),
@@ -542,7 +542,7 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
         ("dialog-delete-for-good", Transcribe, false, |s| {
             s.app.delete_for_good = Some(deleting::DeleteForGood {
                 title: "Bread Hour, Episode 12".into(),
-                doomed: deleting::Doomed::Recording("C:\\Example\\bread".into()),
+                doomed: deleting::Doomed::Recording(crate::stage::example("bread")),
             });
             s.settle();
         }),
