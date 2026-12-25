@@ -166,6 +166,12 @@ fn session(dir: &std::path::Path, size: egui::Vec2, scale: f32, tab: ActiveTab, 
     Session::new(ctx, app, size, scale)
 }
 
+/// New files are read again every few seconds, which a slow PC shows in the middle of a test.
+fn make_old(file: &std::path::Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(old).unwrap();
+}
+
 /// The search page over a few projects in a folder of its own.
 fn searching(s: &mut Session, projects: &[(&str, &str)]) {
     let root = tempfile::tempdir().unwrap();
@@ -175,9 +181,7 @@ fn searching(s: &mut Session, projects: &[(&str, &str)]) {
         p.names = vec![(*who).into(), "Bo".into()].into();
         let file = root.path().join(format!("projects/{i}/{i}.verbatim.json"));
         p.save_to(&file).unwrap();
-        // New files are read again every few seconds, which a slow PC shows in the middle of a test.
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        make_old(&file);
     }
     s.app.search = Some(Search::at(s.context(), root.path().into()));
     s.keep = Some(Box::new(root));
@@ -370,7 +374,9 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
             use std::os::windows::fs::OpenOptionsExt;
             let root = tempfile::tempdir().unwrap();
             for name in ["bread", "kitchen"] {
-                example_project(root.path()).save_to(&root.path().join(format!("projects/{name}/{name}.verbatim.json"))).unwrap();
+                let file = root.path().join(format!("projects/{name}/{name}.verbatim.json"));
+                example_project(root.path()).save_to(&file).unwrap();
+                make_old(&file);
             }
             let held = std::fs::File::options().read(true).share_mode(0).open(root.path().join("projects/bread/bread.verbatim.json")).unwrap();
             s.app.search = Some(super::Search::at(s.context(), root.path().into()));
