@@ -63,7 +63,7 @@ ring.workspace = true
 [target.'cfg(windows)'.dependencies]
 # Recycle Bin for deleted projects, the installer's update-check choice, and the
 # taskbar-sized window icon (raw-window-handle gives eframe's window handle).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The Recycle Bin: windows-sys has no COM. The version cpal already brings.
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "0.62"

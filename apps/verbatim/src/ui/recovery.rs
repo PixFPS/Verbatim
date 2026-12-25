@@ -392,6 +392,9 @@ impl VerbatimApp {
     }
 
     pub(super) fn poll_recovery(&mut self) {
+        if let Some(slept) = self.recorder.poll() {
+            self.status_line = format!("{} That time is not in the recording.", super::recorder_view::slept_note(slept));
+        }
         if self.recorder.device_lost() != self.recovery.device_lost {
             self.recovery.device_lost = !self.recovery.device_lost;
             if self.recovery.device_lost {

@@ -585,6 +585,10 @@ fn on_every_page(sizes: &[(egui::Vec2, f32)], visit: impl Fn(&mut Session, &str)
             s.app.recorder.pretend_lost();
             s.settle();
         }),
+        ("record-slept", Record, false, |s| {
+            s.app.recorder.pretend_slept();
+            s.settle();
+        }),
         ("dialog-nvidia", Models, false, |s| {
             s.app.nvidia_dialog.gpu =
                 Some(crate::models::gpu_pack::NvidiaGpu { name: "Example GPU".into(), driver_cuda: 13000, compute: (12, 0) });

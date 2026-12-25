@@ -12,9 +12,13 @@ use crate::theme::{
 use crate::ui::components;
 use egui::{CornerRadius, Margin, Rect, RichText, ScrollArea, Stroke, Ui, Vec2};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const DEVICE_LOST: &str = "The audio device was disconnected, so recording has stopped. Everything up to then is kept. Stop & Transcribe, then start a new recording.";
+
+pub fn slept_note(slept: Duration) -> String {
+    format!("The PC was asleep for {}.", format_timestamp(slept.as_secs_f64()))
+}
 
 pub struct RecorderViewState {
     pub devices: Vec<AudioInputDevice>,
@@ -103,6 +107,11 @@ impl RecorderViewState {
                     status_badge(ui, "Paused", YELLOW, YELLOW_BG);
                 } else {
                     status_badge(ui, "● Recording", RED, RED_BG);
+                }
+                // Beside the badge, where it moves nothing when it comes and goes.
+                if let Some(slept) = recorder.slept().filter(|_| !recorder.device_lost()) {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(semibold(slept_note(slept)).color(YELLOW)).truncate());
                 }
             } else {
                 status_badge(ui, "Ready", GREEN, GREEN_BG);
@@ -237,7 +246,7 @@ impl RecorderViewState {
                         let is_paused = recorder.paused.load(Ordering::Relaxed);
                         if ui
                             .add_enabled(
-                                !recorder.device_lost(),
+                                !recorder.device_lost() && !recorder.is_reopening(),
                                 secondary_button(if is_paused { "Resume" } else { "Pause" })
                                     .min_size(Vec2::new(100.0, 38.0)),
                             )

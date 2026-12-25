@@ -108,6 +108,7 @@ fn late() -> Vec<(&'static str, ActiveTab, bool, Vec<(&'static str, Act)>)> {
         ("record", Record, false, vec![
             // Someone does this one.
             ("", |s| s.app.recorder.pretend_active()),
+            ("the PC was asleep", |s| s.app.recorder.pretend_slept()),
             ("the microphone is gone", |s| s.app.recorder.pretend_lost()),
         ]),
         ("dialog-new", AddAudio, false, vec![

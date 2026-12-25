@@ -1,5 +1,6 @@
 //! Decoding and VAD come from the shared core. Playback and live recording
 //! live here.
+pub mod pc_time;
 pub mod player;
 pub mod recorder;
 pub mod recording_file;
