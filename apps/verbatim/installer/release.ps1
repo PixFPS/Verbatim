@@ -1,6 +1,8 @@
 #requires -Version 7.0
 param(
-    [string]$TargetDir = 'C:\vt-public-build',
+    # Short, because the build of Whisper fails in a folder of more than 75 characters. Never in
+    # the root of a drive.
+    [string]$TargetDir = "$env:USERPROFILE\Projects\_builds\vt",
     [switch]$CheckOnly,
     # Only where the same commit is tested beside it, as in release.yml.
     [switch]$SkipTests,
@@ -70,6 +72,8 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
     "--remap-path-prefix=$($env:USERPROFILE.Replace('\','/'))=/build"
     '-Clink-arg=/DEBUG:NONE'
 ) -join [char]31
+# The same for C++: Whisper's messages name its source files. The compiler reads this variable.
+$env:CL = "`"/d1trimfile:$env:USERPROFILE`" $env:CL"
 cargo build --release --locked
 if ($LASTEXITCODE) { throw 'Release build failed.' }
 if (!$SkipTests) {
