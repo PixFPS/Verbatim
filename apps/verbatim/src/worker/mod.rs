@@ -486,6 +486,12 @@ fn dispatcher_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>,
     }
 }
 
+/// How many voices to look for beside the mic. The count the user gives includes the mic, which is its own track.
+fn others_to_find(job: &TranscriptionJobRecord) -> usize {
+    let has_mic = job.mic_track.is_some() && job.audio_tracks.len() == 1;
+    if has_mic && job.speaker_count > 1 { job.speaker_count - 1 } else { job.speaker_count }
+}
+
 fn track_plan(job: &TranscriptionJobRecord) -> Result<Vec<(usize, String)>> {
     let plan = job.track_plan();
     if plan.is_empty() {
@@ -728,7 +734,9 @@ fn execute_transcription_job(
         use_vad: job.use_vad,
         use_gpu: settings.use_gpu,
         cpu_threads: settings.cpu_threads,
-        word_timestamps: settings.word_timestamps || job.diarize,
+        // Parakeet always times its words. Without this it takes a short recording for the live preview,
+        // which has no time to listen again where words are missing.
+        word_timestamps: settings.word_timestamps || job.diarize || job.backend == crate::models::AsrBackend::ParakeetOnnx,
         api_profile: settings.active_profile().cloned(),
     };
 
@@ -742,6 +750,9 @@ fn execute_transcription_job(
     let at_once = AT_ONCE.get().unwrap_or(at_once);
     // Loads the model while the audio is still being read. The tracks share it.
     let ready = crate::engines::prepare(&cfg, tracks.len());
+    // Finding the voices ends last, so its model gets ready early, too.
+    let voices = (ready.is_some() && job.diarize)
+        .then(|| crate::diarize::prepare(others_to_find(&job), settings.cpu_threads, settings.use_gpu)).flatten();
     let shown = parking_lot::Mutex::new(vec![(0.0_f32, String::new()); tracks.len()]);
     let done = run_tracks(tracks.len(), at_once, &cancel, |position, stop| {
         let (index, source) = &tracks[position];
@@ -765,19 +776,17 @@ fn execute_transcription_job(
             // A recorder can leave a track it never used empty. The others still count.
             Err(e) if tracks.len() > 1 && e.is::<crate::audio::NoAudio>() => {
                 progress(1.0, "No audio");
-                crate::engines::track_is_recognized();
+                // Without one of its own, this would free the card of somebody else.
+                if ready.is_some() {
+                    crate::engines::track_is_recognized();
+                }
                 return Ok(None);
             }
             audio => audio?,
         };
         let samples = audio.samples;
         anyhow::ensure!(!stop.load(Ordering::Relaxed), "Canceled");
-        // The speaker count includes the mic, which is its own track.
-        let speaker_count = if job.mic_track.is_some() && job.audio_tracks.len() == 1 && job.speaker_count > 1 {
-            job.speaker_count - 1
-        } else {
-            job.speaker_count
-        };
+        let speaker_count = others_to_find(&job);
         let opts = TrackOptions {
             identify: job.diarize && source != "mic",
             speaker_count,
@@ -793,6 +802,8 @@ fn execute_transcription_job(
     })?;
     // Frees the graphics card.
     drop(ready);
+    drop(voices);
+    let mic_is_empty = tracks.iter().zip(&done).any(|((_, source), done)| source == "mic" && done.is_none());
     anyhow::ensure!(done.iter().any(Option::is_some), "There is no audio in the chosen tracks of {}", src.display());
     for (position, ((index, source), done)) in tracks.iter().zip(done).enumerate() {
         let Some((secs, wav, problem, out)) = done else {
@@ -813,7 +824,8 @@ fn execute_transcription_job(
     project.rows.sort_by(|a, b| a.start.total_cmp(&b.start));
     // Keep the count the user asked for, so Change Count starts from it.
     project.expected_speakers = if job.diarize && job.speaker_count > 0 && job.audio_tracks.len() <= 1 {
-        job.speaker_count
+        // Nobody is on an empty mic. With the full count here, Change Count would say it had looked for that many.
+        if mic_is_empty { others_to_find(&job) } else { job.speaker_count }
     } else {
         project.names.len().max(1)
     };
@@ -2171,6 +2183,12 @@ fn an_empty_track_does_not_cost_the_others() -> Result<()> {
         assert!(run(at_once, &[1]).unwrap_err().to_string().starts_with("There is no audio in "));
         assert!(run(at_once, &[1, 2]).unwrap_err().to_string().starts_with("There is no audio in the chosen tracks of "));
     }
+    // An empty mic is nobody, so the other track was searched for one voice, and two can still be asked for.
+    let mut job = TranscriptionJobRecord::new("call".into(), video.to_string_lossy().into_owned(), &settings);
+    (job.audio_tracks, job.mic_track, job.speaker_count, job.diarize) = (vec![0], Some(1), 2, true);
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let (_, path) = execute_transcription_job(dir.path(), job, &settings, None, Default::default(), &tx)?;
+    assert_eq!(Project::load(&path)?.expected_speakers, 1);
     Ok(())
 }
 

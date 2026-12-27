@@ -4076,7 +4076,7 @@ dependencies = [
 [[package]]
 name = "speech-core"
 version = "0.1.0"
-source = "git+https://github.com/PixFPS/speech-core?rev=804ea51b445d170c52796ca6f4744b1f04a2bdb2#804ea51b445d170c52796ca6f4744b1f04a2bdb2"
+source = "git+https://github.com/PixFPS/speech-core?rev=e8f2536649db70da67a29d153c3598653cd1c236#e8f2536649db70da67a29d153c3598653cd1c236"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4833,7 +4833,7 @@ dependencies = [
 
 [[package]]
 name = "verbatim"
-version = "0.2.4-beta.1"
+version = "0.2.4-beta.2"
 dependencies = [
  "anyhow",
  "arboard",

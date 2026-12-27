@@ -592,9 +592,9 @@ impl NvidiaPackDialog {
             480.0,
             |ui| {
                 ui.label(
-                    // Measured on an RTX 5070 Ti: 7 s instead of 50 to 80 for an hour. Parakeet was as
-                    // fast on DirectML, and a given number of speakers takes another model.
-                    format!("The NVIDIA GPU Pack finds out who speaks in long recordings faster. One hour took 7 seconds instead of about a minute. It helps from 20 minutes on, when {} counts the speakers itself. Transcribing is about as fast without it.", crate::spec::app_name()),
+                    // Measured on an RTX 5070 Ti: 7 s instead of 50 to 80 for an hour. Parakeet: 2.3 s
+                    // instead of 8.1 on DirectML for 24 minutes. A given number of speakers takes another model.
+                    format!("The NVIDIA GPU Pack finds out who speaks in long recordings faster. One hour took 7 seconds instead of about a minute. It helps from 20 minutes on, when {} counts the speakers itself. Transcribing long recordings with Parakeet is faster, too: 24 minutes took 2 seconds instead of 8.", crate::spec::app_name()),
                 );
                 ui.add_space(10.0);
                 ui.label(muted(format!(

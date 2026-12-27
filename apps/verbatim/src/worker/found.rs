@@ -161,3 +161,18 @@ fn a_moved_and_renamed_project_uses_the_audio_beside_it() -> Result<()> {
     assert!(moved.resolve_audio_path("audio").is_none());
     Ok(())
 }
+
+/// Two were asked for, one of them the mic, and the mic was empty. One voice was looked for then.
+#[test]
+fn a_second_voice_can_be_asked_for_after_an_empty_mic() -> Result<()> {
+    let mut job = TranscriptionJobRecord::new("call".into(), "call.mkv".into(), &AppSettings::default());
+    (job.audio_tracks, job.mic_track, job.speaker_count) = (vec![0], Some(1), 2);
+    assert_eq!(others_to_find(&job), 1);
+    let dir = tempfile::tempdir()?;
+    let mut project = saved_call(dir.path(), &[(1.0, "hello"), (8.0, "there")])?;
+    std::fs::write(dir.path().join("diarize_cache.json"), serde_json::to_vec(&two_voice_cache())?)?;
+    project.expected_speakers = others_to_find(&job);
+    let (two, message) = execute_recluster(project, 2, 1, false)?;
+    assert_eq!(two.names.len(), 2, "{message}");
+    Ok(())
+}
