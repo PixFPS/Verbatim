@@ -4833,7 +4833,7 @@ dependencies = [
 
 [[package]]
 name = "verbatim"
-version = "0.2.4-beta.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "arboard",
