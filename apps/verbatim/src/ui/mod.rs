@@ -1261,7 +1261,7 @@ impl VerbatimApp {
                     self.active_downloads.remove(&model_id);
                     if self.setup.queue.front().is_some_and(|m| m.id == model_id) {
                         self.setup.stop(&self.settings);
-                        self.setup.error = Some(format!("{}. Choose a download option to resume.", error.trim_end_matches('.')));
+                        self.setup.error = Some(format!("{}. Choose a download option to try again.", error.trim_end_matches('.')));
                     }
                     self.status_line = format!("Couldn't download {}: {error}", download_name(&model_id));
                     // Canceling is a choice, not a failure to report on the row.
