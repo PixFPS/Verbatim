@@ -405,6 +405,15 @@ fn window_icon_decodes() {
 
 /// Runs the app until its window closes, or one of the `--smoke-*` checks without a window.
 pub fn run(spec: AppSpec) -> eframe::Result<()> {
+    let ended = run_until_closed(spec);
+    if let Err(e) = &ended {
+        eprintln!("Error: {e:?}");
+    }
+    // All is saved and dropped. A job that was still going on may be opening a model right now.
+    speech_core::program::leave(ended.is_err().into())
+}
+
+fn run_until_closed(spec: AppSpec) -> eframe::Result<()> {
     this_pc::this_is_the_app();
     speech_core::program::no_error_windows();
     // Takes the current folder out of every library search from here on. Those the app is linked
@@ -475,14 +484,14 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
         })();
         if let Err(error) = result {
             eprintln!("{error:#}");
-            std::process::exit(1);
+            speech_core::program::leave(1);
         }
         return Ok(());
     }
     if first.as_ref().is_some_and(|arg| arg == "--smoke-crash") {
         if let Err(error) = crash::smoke(app, args) {
             eprintln!("{error:#}");
-            std::process::exit(1);
+            speech_core::program::leave(1);
         }
         return Ok(());
     }
@@ -499,7 +508,7 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
         });
         if let Err(error) = result {
             eprintln!("{error:#}");
-            std::process::exit(1);
+            speech_core::program::leave(1);
         }
         eprintln!("installed: {}", speech_core::models::gpu_pack::is_installed());
         return Ok(());
@@ -535,7 +544,7 @@ pub fn run(spec: AppSpec) -> eframe::Result<()> {
         })();
         if let Err(error) = result {
             eprintln!("{error:#}");
-            std::process::exit(1);
+            speech_core::program::leave(1);
         }
         return Ok(());
     }

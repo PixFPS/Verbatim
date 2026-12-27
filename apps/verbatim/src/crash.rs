@@ -791,6 +791,18 @@ pub(crate) fn smoke(app: &'static AppSpec, mut args: impl Iterator<Item = std::f
         println!("{}", fs::read_to_string(report)?);
         return Ok(());
     }
+    if how == "close" {
+        /// Runs only if the libraries get their usual clean-up.
+        extern "C" fn cleaned_up() {
+            speech_core::program::leave(9)
+        }
+        unsafe extern "C" {
+            fn atexit(then: extern "C" fn()) -> i32;
+        }
+        // SAFETY: the function fits, and nothing is unloaded before it runs.
+        anyhow::ensure!(unsafe { atexit(cleaned_up) } == 0, "Nothing can be done at the end");
+        return Ok(());
+    }
     let _watch = watch(app);
     let work = std::thread::Builder::new().name("crash check".into()).spawn(move || {
         let task = doing(format!("Transcribing with {}", model(crate::models::AsrBackend::WhisperCpp, "whisper-large-v3-turbo", true)));

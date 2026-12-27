@@ -63,6 +63,13 @@ fn an_end_that_only_windows_saw_leaves_a_report() {
     says("unseen", &["What      Access violation (0xC0000005), as noted by Windows\n"]);
 }
 
+/// The clean-up of the libraries can crash while another thread opens a model.
+#[test]
+fn the_app_ends_without_cleaning_up_the_libraries() {
+    let data = tempfile::tempdir().unwrap();
+    assert_eq!(app(data.path(), &["close"]).status.code(), Some(0));
+}
+
 /// Closing the app or ending its process is no crash.
 #[test]
 fn no_crash_leaves_no_report() {
